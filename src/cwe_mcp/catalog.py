@@ -6,6 +6,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, Field, PositiveInt, model_validator
 
 type Text = Annotated[str, Field(pattern=r"\S")]
+type Eligibility = Literal["eligible", "review_required", "excluded"]
 
 
 class Suggestion(BaseModel):
@@ -112,7 +113,7 @@ class Entry(BaseModel):
     references: tuple[Citation, ...]
 
     @property
-    def eligibility(self) -> Literal["eligible", "review_required", "excluded"]:
+    def eligibility(self) -> Eligibility:
         """Only weaknesses may be mapped. Review still needs case-specific evidence."""
         if not isinstance(self, Weakness) or self.status in {"Deprecated", "Obsolete"}:
             return "excluded"
@@ -153,11 +154,34 @@ class View(Entry):
 type CatalogEntry = Annotated[Weakness | Grouping | View, Field(discriminator="kind")]
 
 
+class CatalogLookup(BaseModel):
+    version: str
+    url: str
+    eligibility: Eligibility
+    record: CatalogEntry
+    external_references: dict[str, ExternalReference]
+
+
 class Catalog(BaseModel):
     version: Literal["5.1"]
     release_date: date
     entries: dict[PositiveInt, CatalogEntry] = Field(min_length=1)
     external_references: dict[Text, ExternalReference]
+
+    def lookup(self, cwe_id: int) -> CatalogLookup | None:
+        record = self.entries.get(cwe_id)
+        if record is None:
+            return None
+        return CatalogLookup(
+            version=self.version,
+            url=f"https://cwe.mitre.org/data/definitions/{record.id}.html",
+            eligibility=record.eligibility,
+            record=record,
+            external_references={
+                r.reference_id: self.external_references[r.reference_id]
+                for r in record.references
+            },
+        )
 
     @model_validator(mode="after")
     def validate_links(self) -> Self:
