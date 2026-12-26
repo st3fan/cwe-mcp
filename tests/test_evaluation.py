@@ -1,8 +1,11 @@
+import asyncio
 import json
 import shutil
 from collections import Counter
+from decimal import Decimal
 from pathlib import Path
 
+import httpx2
 import pytest
 from typer.testing import CliRunner
 
@@ -398,3 +401,245 @@ def test_rejects_inconsistent_run(runs: tuple[Path, Path], change: str) -> None:
     path.write_text(json.dumps(run))
     result = CliRunner().invoke(cli.app, score_args(path))
     assert result.exit_code == 1 and not result.stdout
+
+
+@pytest.fixture
+def provider(monkeypatch: pytest.MonkeyPatch) -> list[httpx2.Request]:
+    requests: list[httpx2.Request] = []
+
+    async def respond(
+        transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
+    ) -> httpx2.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx2.Response(503, json={"error": {"message": "private error"}})
+        outputs = [
+            '{"abstain":false,"ranked":[999,2,1],"coexisting":[1]}',
+            '{"abstain":true,"ranked":[],"coexisting":[]}',
+            "private invalid response",
+            '{"abstain":true,"ranked":[2],"coexisting":[]}',
+        ]
+        return httpx2.Response(
+            200,
+            json={
+                "id": "resp_test",
+                "object": "response",
+                "created_at": 1234567890,
+                "model": "gpt-5.4",
+                "status": "completed",
+                "output": [
+                    {
+                        "id": "msg_test",
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": outputs[len(requests) - 2],
+                                "annotations": [],
+                            }
+                        ],
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 123,
+                    "output_tokens": 21,
+                    "total_tokens": 144,
+                },
+            },
+        )
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", respond)
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-test-credential")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://invalid.example")
+    for name, value in {
+        "MODEL": "gpt-5.4",
+        "PRICING_DATE": "2026-01-01",
+        "INPUT_USD_PER_MILLION": "1",
+        "OUTPUT_USD_PER_MILLION": "3",
+        "MAX_REQUESTS": "5",
+        "MAX_USD": "0.05",
+        "RETRIES": "1",
+        "MAX_INPUT_TOKENS": "4096",
+        "MAX_OUTPUT_TOKENS": "2048",
+    }.items():
+        monkeypatch.setenv(f"CWE_MCP_BASELINE_{name}", value)
+    return requests
+
+
+def test_baseline_preview_and_live_gates(
+    runs: tuple[Path, Path],
+    provider: list[httpx2.Request],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    directory = runs[0].parent
+    args = ["eval", "baseline", "--dataset", str(directory), "--repetitions", "2"]
+    runner = CliRunner()
+    result = runner.invoke(cli.app, args)
+    assert result.exit_code == 0, result.output
+    preview = json.loads(result.stdout)
+    assert preview["case_ids"] == ["001-a", "001-b", "003-a", "007-a"]
+    assert preview["excluded"] == 57
+    assert preview["slots"] == 8 and preview["attempts_with_retries"] == 16
+    assert preview["request_ceiling"] == 5
+    assert preview["max_input_tokens_total"] == 20480
+    assert Decimal(preview["full_plan_usd"]) == Decimal("0.16384")
+    assert Decimal(preview["estimated_ceiling_usd"]) == Decimal("0.05")
+    assert "fake-test-credential" not in result.output
+    output = directory / "new.json"
+    live = [*args, "--live", "--output", str(output)]
+    existing = runs[0].read_bytes()
+    assert runner.invoke(cli.app, [*live[:-1], str(runs[0])]).exit_code == 1
+    assert runs[0].read_bytes() == existing
+    assert runner.invoke(cli.app, [*live, "--split", "held_out"]).exit_code == 1
+    with monkeypatch.context() as context:
+        context.setenv("CWE_MCP_BASELINE_MAX_USD", "0.010239")
+        assert "one bounded request" in runner.invoke(cli.app, live).stderr
+    monkeypatch.delenv("CWE_MCP_BASELINE_MAX_REQUESTS")
+    assert "max requests" in runner.invoke(cli.app, live).stderr
+    monkeypatch.setenv("CWE_MCP_BASELINE_MAX_REQUESTS", "5")
+    monkeypatch.delenv("OPENAI_API_KEY")
+    assert "OPENAI_API_KEY" in runner.invoke(cli.app, live).stderr
+    monkeypatch.delenv("CWE_MCP_BASELINE_MODEL")
+    assert "model" in runner.invoke(cli.app, live).stderr
+    assert runner.invoke(cli.app, args).exit_code == 0
+    assert not provider and not output.exists()
+
+
+def collect_args(path: Path) -> list[str]:
+    return [
+        "eval",
+        "baseline",
+        "--dataset",
+        str(path.parent),
+        "--live",
+        "--output",
+        str(path),
+    ]
+
+
+def test_direct_baseline_round_trip(
+    runs: tuple[Path, Path],
+    provider: list[httpx2.Request],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    directory = runs[0].parent
+    path = directory / "collected.json"
+    result = CliRunner().invoke(cli.app, collect_args(path))
+    assert result.exit_code == 0, result.output
+    run = json.loads(path.read_text())
+    assert run["collection"] == json.loads(result.stdout)
+    assert run["collection"]["requests"] == len(provider) == 5
+    assert Decimal(run["collection"]["estimated_usd"]) == Decimal("0.010984")
+    assert run["collection"]["pricing_date"] == "2026-01-01"
+    predictions = run["predictions"]
+    assert [p["outcome"] for p in predictions] == [
+        "answered",
+        "abstained",
+        "validation_failure",
+        "validation_failure",
+    ]
+    assert (
+        predictions[0]["raw"]
+        == predictions[0]["final"]
+        == {"ranked": [999, 2, 1], "coexisting": [1]}
+    )
+    failed, success = predictions[0]["attempts"]
+    assert failed["outcome"] == "provider_failure" and failed["input_tokens"] is None
+    assert (success["input_tokens"], success["output_tokens"]) == (123, 21)
+    assert success["latency_ms"] >= 0
+    case, answer = load_dataset(directory)[1][0]
+    for request, text in zip(
+        provider[:3], [case.description, case.description, case.paraphrase], strict=True
+    ):
+        assert str(request.url) == "https://api.openai.com/v1/responses"
+        body = json.loads(request.content)
+        assert body["store"] is False and body["max_output_tokens"] == 2048
+        assert not body.get("tools") and body["text"]["format"]["strict"]
+        assert answer.rationale not in request.content.decode()
+        assert "001-a" not in request.content.decode()
+        assert len(body["input"]) == 1
+        assert json.loads(body["input"][0]["content"]) == {
+            "description": text,
+            "context": case.context,
+        }
+    for private in [
+        case.description,
+        answer.rationale,
+        "private error",
+        "private invalid response",
+        "fake-test-credential",
+        "Classify the reported",
+    ]:
+        assert private not in result.output + path.read_text() + caplog.text
+    scored = CliRunner().invoke(cli.app, score_args(path))
+    assert scored.exit_code == 0, scored.output
+    assert (
+        json.loads(scored.stdout)["clean"]["direct"]["mapping_validity"]["raw"][
+            "invalid"
+        ]
+        == 1
+    )
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "reason", "sent"),
+    [
+        ("MAX_USD", "0.01024", "budget", 1),
+        ("MAX_REQUESTS", "1", "requests", 1),
+        ("MAX_INPUT_TOKENS", "100", "tokens", 0),
+    ],
+)
+def test_partial_baseline(
+    runs: tuple[Path, Path],
+    provider: list[httpx2.Request],
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+    value: str,
+    reason: str,
+    sent: int,
+) -> None:
+    monkeypatch.setenv(f"CWE_MCP_BASELINE_{setting}", value)
+    path = runs[0].parent / "partial.json"
+    result = CliRunner().invoke(cli.app, collect_args(path))
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["stop_reason"] == reason
+    assert len(provider) == sent
+    scored = CliRunner().invoke(cli.app, score_args(path))
+    assert scored.exit_code == 0, scored.output
+    outcomes = json.loads(scored.stdout)["clean"]["direct"]["outcomes"]
+    assert outcomes["provider_failure"] == sent and outcomes["missing"] == 4 - sent
+
+
+@pytest.mark.parametrize("status", [401, 200, None])
+def test_baseline_stops_on_provider_error_or_deadline(
+    runs: tuple[Path, Path],
+    provider: list[httpx2.Request],
+    monkeypatch: pytest.MonkeyPatch,
+    status: int | None,
+) -> None:
+    async def respond(
+        transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
+    ) -> httpx2.Response:
+        provider.append(request)
+        if status is None:
+            await asyncio.sleep(3)
+            pytest.fail("Request outlived the run deadline")
+        if status == 200:
+            return httpx2.Response(status, json={"status": "completed", "output": None})
+        return httpx2.Response(status, json={"error": {"message": "private error"}})
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", respond)
+    monkeypatch.setenv("CWE_MCP_BASELINE_MAX_SECONDS", "1")
+    path = runs[0].parent / "stopped.json"
+    result = CliRunner().invoke(cli.app, collect_args(path))
+    assert result.exit_code == 1 and len(provider) == 1, result.output
+    assert "private error" not in result.output + path.read_text()
+    assert Decimal(json.loads(result.stdout)["estimated_usd"]) == Decimal("0.01024")
+    assert json.loads(result.stdout)["stop_reason"] == (
+        "duration" if status is None else "provider_error"
+    )
+    assert (
+        json.loads(path.read_text())["predictions"][0]["outcome"] == "provider_failure"
+    )

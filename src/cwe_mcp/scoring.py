@@ -4,6 +4,8 @@ import json
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
 from itertools import combinations
 from pathlib import Path
 from statistics import fmean
@@ -13,6 +15,7 @@ from pydantic import (
     ConfigDict,
     Field,
     FiniteFloat,
+    NonNegativeInt,
     PositiveInt,
     ValidationError,
     model_validator,
@@ -55,6 +58,33 @@ class Recommendations(Record):
         return self
 
 
+class Attempt(Record):
+    outcome: Outcome
+    latency_ms: NonNegativeInt
+    input_tokens: NonNegativeInt | None
+    output_tokens: NonNegativeInt | None
+    estimated_usd: Decimal = Field(ge=0)
+
+
+class Collection(Record):
+    pricing_date: date
+    input_usd_per_million: Decimal = Field(gt=0)
+    output_usd_per_million: Decimal = Field(gt=0)
+    max_usd: Decimal = Field(gt=0)
+    max_requests: PositiveInt
+    max_input_tokens: PositiveInt
+    max_output_tokens: PositiveInt
+    max_seconds: PositiveInt
+    timeout_seconds: PositiveInt
+    retries: NonNegativeInt
+    requests: NonNegativeInt
+    estimated_usd: Decimal = Field(ge=0)
+    elapsed_ms: NonNegativeInt
+    stop_reason: Literal[
+        "complete", "budget", "requests", "duration", "tokens", "provider_error"
+    ]
+
+
 class Prediction(Record):
     case_id: Annotated[str, Field(pattern=r"^[0-9]{3}-[ab]$")]
     repetition: PositiveInt
@@ -62,6 +92,7 @@ class Prediction(Record):
     candidates: tuple[int, ...] | None = None
     raw: Recommendations | None = None
     final: Recommendations | None = None
+    attempts: tuple[Attempt, ...] = ()
 
     @model_validator(mode="after")
     def check_outcome(self) -> Self:
@@ -95,6 +126,7 @@ class Run(Record):
     prompt_version: Text
     retrieval_version: Text | None
     predictions: tuple[Prediction, ...]
+    collection: Collection | None = None
 
     @classmethod
     def read(cls, path: Path) -> Self:
@@ -376,7 +408,7 @@ def score_runs(
         case_ids.update(family.case.wordings)
     indexes = {item.method: item.index(case_ids) for item in runs}
     result: dict[str, object] = {
-        "runs": [item.model_dump(exclude={"predictions"}) for item in runs]
+        "runs": [item.model_dump(mode="json", exclude={"predictions"}) for item in runs]
     }
     checks = []
     for group, families in groups.items():

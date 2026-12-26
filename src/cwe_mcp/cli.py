@@ -10,13 +10,13 @@ from pydantic import Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .catalog_store import RELEASE, CatalogError, build_catalog, load_catalog
-from .evaluation import DatasetError, check_dataset
+from .evaluation import DatasetError, Split, check_dataset
 from .scoring import Run, score_runs
 
 app = typer.Typer(add_completion=False)
 catalog = typer.Typer(help="Build and query the local CWE catalog.")
 app.add_typer(catalog, name="catalog")
-evaluation = typer.Typer(help="Check cases and score saved predictions offline.")
+evaluation = typer.Typer(help="Check cases, collect a baseline and score predictions.")
 app.add_typer(evaluation, name="eval")
 
 
@@ -111,6 +111,43 @@ def check(dataset: Path = Path("evaluations/v1")) -> None:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
     typer.echo(json.dumps(report, indent=2))
+
+
+@evaluation.command()
+def baseline(
+    split: Split = "development",
+    repetitions: Annotated[int, typer.Option(min=1, max=100)] = 1,
+    dataset: Path = Path("evaluations/v1"),
+    live: Annotated[
+        bool,
+        typer.Option("--live", help="Send reviewed cases to OpenAI and incur charges."),
+    ] = False,
+    output: Annotated[
+        Path | None, typer.Option(help="New JSON run file, required with --live.")
+    ] = None,
+) -> None:
+    """Preview the direct baseline offline unless --live is specified."""
+    from .baseline import baseline as run_baseline
+
+    root = _catalog_root(RELEASE.version)
+    try:
+        report = asyncio.run(
+            run_baseline(
+                dataset,
+                load_catalog(root / RELEASE.version),
+                split,
+                repetitions,
+                live,
+                output,
+            )
+        )
+    except (CatalogError, DatasetError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(json.dumps(report, indent=2))
+    if live and report["stop_reason"] != "complete":
+        typer.echo("Collection stopped early. Saved a partial run.", err=True)
+        raise typer.Exit(1)
 
 
 @evaluation.command()

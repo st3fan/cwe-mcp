@@ -85,6 +85,80 @@ are `eligible` for the clean set. A match excludes the entire family on each
 side, even after approval. Count each excluded family once. Missing or malformed
 files and invalid mappings fail the check; zero eligible families is valid.
 
+## Collect a direct baseline
+
+Preview from the checkout with the local CWE 5.1 catalog installed:
+
+```sh
+uv run --offline cwe-mcp eval baseline --split development --repetitions 3
+```
+
+The default is one repetition on `development`. Reserve `held_out` for the
+final comparison after tuning. The preview selects every currently approved,
+clean family in the split. Each wording gets one slot per repetition (1–100).
+Check case IDs, revisions, exclusions, slots, possible attempts including
+retries, and total token limits under the request ceiling. No API key is
+needed. Costs are `null` until you supply both prices.
+
+Set these environment variables for a priced preview and keep them unchanged
+for the approved run. Use a model snapshot when available. Confirm the rates
+for the model and service tier on the pricing date. The CLI never fetches prices.
+
+| Environment variable | Required for live collection |
+| --- | --- |
+| `CWE_MCP_BASELINE_MODEL` | OpenAI model ID with Responses API structured output support |
+| `CWE_MCP_BASELINE_PRICING_DATE` | Date of the rates, `YYYY-MM-DD` |
+| `CWE_MCP_BASELINE_INPUT_USD_PER_MILLION` | Uncached input price in USD per million tokens |
+| `CWE_MCP_BASELINE_OUTPUT_USD_PER_MILLION` | Output price in USD per million tokens, including reasoning |
+| `CWE_MCP_BASELINE_MAX_USD` | Positive spending estimate limit for this run |
+| `CWE_MCP_BASELINE_MAX_REQUESTS` | Total attempts, including retries (1–30,000) |
+
+Optional limits use the same `CWE_MCP_BASELINE_` prefix:
+
+| Suffix | Default | Range |
+| --- | ---: | ---: |
+| `MAX_INPUT_TOKENS` per attempt | 4096 | 1–1,000,000 |
+| `MAX_OUTPUT_TOKENS` per attempt | 2048 | 16–100,000 |
+| `MAX_SECONDS` for collection | 300 | 1–86,400 |
+| `TIMEOUT_SECONDS` per attempt | 30 | 1–600 |
+| `RETRIES` per slot for transient errors | 0 | 0–2 |
+
+`full_plan_usd` prices every possible attempt at both token limits before
+caps. `estimated_ceiling_usd` applies the request and dollar limits. Before
+each send the runner reserves the full input and output allowance at the
+supplied rates. It stops if the next attempt would exceed either limit. It
+replaces the reserve with reported usage when available and keeps the entire
+reserve when usage is unknown, including on timeouts. There are no embeddings.
+
+These are estimates, not a billing guarantee. The input check counts the
+serialized request in bytes, including instructions and schema, plus 256 for
+framing. OpenAI controls tokenization and billing. The runner sets the output
+limit on the request and stops if reported usage exceeds either allowance.
+A local timeout cannot guarantee cancellation at OpenAI.
+
+**Get separate approval for the exact selection, model, repetitions, prices
+and limits before using `--live`.** Set `OPENAI_API_KEY` through the environment.
+Use only the reviewed synthetic dataset. Each request sends one description
+and its optional context as JSON to OpenAI, with fixed instructions and an
+output schema. No IDs from the answer key, review data, catalog entries,
+tools, retrieval results or conversation history are supplied. The runner
+sets `store` to false; the provider's data policies still apply.
+
+For an approved three-repetition development run, use a new output path:
+
+```sh
+uv run cwe-mcp eval baseline --split development --repetitions 3 --live --output direct.json
+uv run --offline cwe-mcp eval score direct.json
+```
+
+The JSON file holds the plan, structured predictions and per-attempt outcome,
+latency, usage and estimated cost. Direct answers keep their original ranks,
+including unknown IDs. `collection` records limits, prices, totals and the stop
+reason. `complete` means every slot was attempted, including failures. A limit
+or permanent provider error stops collection, saves a partial run and exits
+nonzero. Scoring keeps unattempted slots as missing. A new invocation starts
+a new budget and does not resume an earlier run.
+
 ## Score saved runs
 
 Use `cwe-mcp eval score RUN.json` with the same local catalog and dataset as
