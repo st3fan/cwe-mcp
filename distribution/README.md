@@ -8,8 +8,13 @@ docker run --rm --network=none --read-only cwe-mcp:test catalog get 532
 uv run --locked python distribution/check_image.py
 ```
 
-The last command needs a free loopback port 8000. It uses synthetic credentials,
-blocks OpenAI traffic and checks the installed image with a real MCP client.
+The last command needs Docker Compose and a free loopback port 8000. It checks
+both launch methods with synthetic credentials and an MCP client. First it tests
+the unmodified image. For paid operations only, the test mounts a simulated
+transport read-only and maps the OpenAI hostname to loopback. The fixture
+returns the bundled CWE-532 vector, then ranks two retrieved candidates for a
+separate synthetic report. Neither the fixture nor its Compose override ships.
+
 No build step needs credentials. The Dockerfile pins Python and uv by image
 index digest, installs locked runtime wheels, builds the application offline
 and verifies the [versioned data release](https://github.com/st3fan/cwe-mcp/releases/tag/data-cwe-5.1-r1).
@@ -25,6 +30,29 @@ the Dockerfile when changing data revisions.
 The [SHA-256 pin](bundle.sha256) is part of the source tree. Keep the archive
 and generated data out of Git. Installing or repacking requires neither an API
 key nor a network connection after [source setup](../README.md#install-from-source).
+
+## Updates and rollback
+
+The [Compose example](../compose.yaml) defaults to `ghcr.io/st3fan/cwe-mcp:latest`.
+It also accepts a local build or a full GHCR reference via `CWE_MCP_IMAGE`.
+For deployments, record the known-good multi-platform digest and use
+`ghcr.io/st3fan/cwe-mcp@sha256:…` with the full digest. To upgrade, set the new
+reference, run `docker compose pull` and `docker compose up -d --wait`, then
+repeat the [authenticated lookup](../README.md#run-with-docker). To roll back,
+restore the previous reference and repeat. With `docker run`, pull the chosen
+digest, stop the old container and recreate it. Data travels with the image.
+
+## Before announcing a public image
+
+1. Check the GHCR package visibility. If private, obtain separate approval
+   before changing it. Check dated prices, the data pin and notices.
+2. In a clean environment with no registry credentials, inspect the full image
+   reference with `docker buildx imagetools inspect "$CWE_MCP_IMAGE"`. Record
+   the index digest and compare both Linux platform digests with the tested
+   AMD64 and ARM64 builds. Pull anonymously on each platform.
+3. Run the [quick start](../README.md#run-with-docker) using that image and
+   only the two credentials. Confirm healthy startup, authenticated lookup,
+   anonymous denial and shutdown. Do not announce availability until these pass.
 
 ## Verify and reproduce the archive
 
