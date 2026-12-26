@@ -4,8 +4,9 @@
 reported vulnerabilities using MITRE's Common Weakness Enumeration (CWE).
 
 **Current status:** the CLI can build and query a local copy of CWE 5.1,
-check evaluation cases and score saved predictions offline.
-Search, classification and the MCP server are not available yet.
+check evaluation cases, collect a direct OpenAI baseline and score saved
+predictions offline. Search, grounded classification and the MCP server are
+not available yet.
 
 ## Install from source
 
@@ -50,9 +51,9 @@ deprecated and obsolete entries, groupings and views remain available for
 lookup but are excluded from recommendations.
 
 Only `catalog build` contacts MITRE. Lookup never downloads or repairs files,
-follows references or sends IDs to a service. No command calls OpenAI. Invalid
-IDs, unsupported versions and missing or corrupt files produce a nonzero exit
-status and a diagnostic on stderr.
+follows references or sends IDs to a service. Only `eval baseline --live`
+contacts OpenAI. Invalid IDs, unsupported versions and missing or corrupt
+files produce a nonzero exit status and a diagnostic on stderr.
 
 ## Catalog integrity and layout
 
@@ -104,6 +105,18 @@ uv run --offline cwe-mcp eval score direct.json --compare grounded.json
 Both commands use local files only. The scorer rejects unreviewed or stale
 cases. To exercise a paired comparison without approving any benchmark labels
 or installing the catalog, run `uv run --offline pytest -k paired_saved_runs`.
+
+## Preview a direct baseline
+
+```sh
+uv run --offline cwe-mcp eval baseline --repetitions 3
+```
+
+This prints a plan without credentials, network access or a run file. Zero
+slots means no reviewed, clean cases are available in the selected split.
+Read the [baseline guide](evaluations/README.md#collect-a-direct-baseline)
+before requesting approval for a paid run. Only `--live` opts in. The `uv`
+flag `--offline` controls package downloads, not the program's network access.
 
 ## Contributor checks
 
