@@ -5,7 +5,7 @@ reported vulnerabilities using MITRE's Common Weakness Enumeration (CWE).
 
 **Current status:** the CLI can build and search a local copy of CWE 5.1,
 classify reports with OpenAI and compare direct and catalog-grounded predictions
-on reviewed cases. MCP clients can look up catalog records over stdio or
+on reviewed cases. MCP clients can look up and search catalog records over stdio or
 authenticated Streamable HTTP.
 
 ## Install from source
@@ -57,7 +57,12 @@ files produce a nonzero exit status and a diagnostic on stderr.
 
 ## Run the MCP server
 
-After building the catalog, configure a local MCP client to launch the installed
+Both transports require the catalog, a [hybrid index](#preview-a-hybrid-index),
+`OPENAI_API_KEY` and the embedding settings shown below. The embedding budget
+must cover one 4,096-byte query. Startup verifies both indexes against the
+catalog without contacting OpenAI. The offline catalog CLI needs no API key.
+
+Configure a local MCP client to launch the installed
 `cwe-mcp` executable with the argument `serve`. Use the absolute path to
 `.venv/bin/cwe-mcp` for a source installation. Pass environment variables
 through the client, including `CWE_MCP_CATALOG_DIR` if using a custom location.
@@ -68,6 +73,16 @@ message must fit in 64 KiB including the newline. Oversize input closes stdio.
 Call `get_cwe` with `{"identifier":"CWE-79"}` to return the same structured
 record as `catalog get`. The server verifies the catalog once at startup and
 never downloads data or sends lookups to a provider. Restart to load changes.
+
+Call `search_cwe` with `{"query":"Zip Slip","limit":5}` for local keyword
+search. `limit` defaults to 10 (1–50). Explicit `mode` values `semantic` and
+`hybrid` allow paid OpenAI embedding of the normalized query when needed.
+Queries must fit in 4,096 UTF-8 bytes. Check each hit's mapping eligibility.
+
+`CWE_MCP_TOOL_CONCURRENCY` limits simultaneous tool calls (default 8, maximum
+128). Calls requiring OpenAI also share `CWE_MCP_REASONING_CONCURRENCY`
+(default 1, maximum 16). Excess calls return `busy` without queuing. These
+limits apply per process. Provider budgets apply per call, not per day.
 
 ### Streamable HTTP
 

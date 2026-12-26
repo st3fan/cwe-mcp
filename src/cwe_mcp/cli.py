@@ -113,7 +113,7 @@ def serve() -> None:
     transport = os.getenv("CWE_MCP_TRANSPORT", "stdio")
     if transport not in ("stdio", "http"):
         raise typer.BadParameter("Set CWE_MCP_TRANSPORT to stdio or http.")
-    root = _catalog_root(RELEASE.version)
+    release, directory = _index_paths(RELEASE.version)
     # FastMCP initializes settings, logs and tracing at import time. Keep SDK
     # diagnostics (including malformed messages) out of this dedicated process.
     os.environ.update(
@@ -124,11 +124,14 @@ def serve() -> None:
         OTEL_SDK_DISABLED="true",
     )
     logging.disable(logging.CRITICAL)
+    from .index import Collection, Corpus, SearchError
+
     try:
         from .server import run_stdio, tools
 
-        records = load_catalog(root / RELEASE.version)
-        server = tools(records)
+        server = tools(
+            Collection.read(Corpus.read(release), directory, require_vectors=True)
+        )
         if transport == "http":
             from .server_http import run_http
 
@@ -138,8 +141,14 @@ def serve() -> None:
     except CatalogError:
         typer.echo("Cannot verify the local CWE catalog.", err=True)
         raise typer.Exit(1) from None
+    except SearchError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
     except ValidationError:
-        typer.echo("Check CWE_MCP_BEARER_TOKEN and HTTP settings.", err=True)
+        typer.echo(
+            "Check concurrency limits and HTTP settings including CWE_MCP_BEARER_TOKEN.",
+            err=True,
+        )
         raise typer.Exit(1) from None
     except ExceptionGroup, ValueError, RuntimeError, OSError:
         typer.echo("MCP server failed. Check settings and message size.", err=True)

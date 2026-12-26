@@ -54,6 +54,16 @@ class Settings(BaseSettings):
             tokens * self.usd_per_million / 1_000_000 if self.usd_per_million else None
         )
 
+    def require_live(self) -> SecretStr:
+        if not self.pricing_date or not self.usd_per_million or not self.max_usd:
+            raise SearchError(
+                "Live embedding requires pricing date, USD per million and max USD."
+            )
+        key = Credentials().openai_api_key
+        if not key or not key.get_secret_value().strip():
+            raise SearchError("Live embedding requires OPENAI_API_KEY.")
+        return key
+
     def preview(self, requests: int, allowance: int) -> dict[str, object]:
         attempts = 1 + self.retries
         cost = self.cost(allowance * attempts)
@@ -164,17 +174,7 @@ class Session:
 
 @asynccontextmanager
 async def session(settings: Settings) -> AsyncIterator[Session]:
-    if (
-        not settings.pricing_date
-        or not settings.usd_per_million
-        or not settings.max_usd
-    ):
-        raise SearchError(
-            "Live embedding requires pricing date, USD per million and max USD."
-        )
-    key = Credentials().openai_api_key
-    if not key or not key.get_secret_value().strip():
-        raise SearchError("Live embedding requires OPENAI_API_KEY.")
+    key = settings.require_live()
     try:
         async with (
             asyncio.timeout(settings.max_seconds),
