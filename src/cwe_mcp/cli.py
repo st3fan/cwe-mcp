@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 from importlib.metadata import version
 from pathlib import Path
@@ -9,10 +10,13 @@ from pydantic import Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .catalog_store import RELEASE, CatalogError, build_catalog, load_catalog
+from .evaluation import DatasetError, check_dataset
 
 app = typer.Typer(add_completion=False)
 catalog = typer.Typer(help="Build and query the local CWE catalog.")
 app.add_typer(catalog, name="catalog")
+evaluation = typer.Typer(help="Check the evaluation dataset offline.")
+app.add_typer(evaluation, name="eval")
 
 
 class Settings(BaseSettings):
@@ -94,3 +98,15 @@ def get(
         typer.echo(f"Unknown CWE identifier in release {version}.", err=True)
         raise typer.Exit(1)
     typer.echo(result.model_dump_json(indent=2))
+
+
+@evaluation.command()
+def check(dataset: Path = Path("evaluations/v1")) -> None:
+    """Validate cases and report review eligibility against the local CWE catalog."""
+    root = _catalog_root(RELEASE.version)
+    try:
+        report = check_dataset(dataset, load_catalog(root / RELEASE.version))
+    except (CatalogError, DatasetError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(json.dumps(report, indent=2))

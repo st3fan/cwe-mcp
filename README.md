@@ -3,7 +3,8 @@
 `cwe-mcp` aims to help security engineers and automated review tools classify
 reported vulnerabilities using MITRE's Common Weakness Enumeration (CWE).
 
-**Current status:** the CLI can build and query a local copy of CWE 5.1.
+**Current status:** the CLI can build and query a local copy of CWE 5.1
+and check the evaluation dataset against it.
 Search, classification and the MCP server are not available yet.
 
 ## Install from source
@@ -76,6 +77,21 @@ both the data and its manifest. A repeat build reuses identical files and never
 overwrites a different release directory. If a build fails, keep the old data,
 build into a fresh root and verify lookup there before switching over.
 Keep downloaded and generated files out of Git.
+
+## Check evaluation cases offline
+
+After building the catalog, run this from the repository root:
+
+```sh
+uv run --offline cwe-mcp eval check
+```
+
+The [review guide](evaluations/README.md) explains how to label the 100
+synthetic cases without seeing the draft answers. The 25 paraphrases test
+wording changes separately. The command reports eligibility, exclusions and
+possible text overlap as JSON. A successful check does not approve any labels,
+score predictions or call a model. The dataset lives in the checkout, outside
+the wheel. Pass `--dataset /path/to/evaluations/v1` from another directory.
 
 ## Contributor checks
 
