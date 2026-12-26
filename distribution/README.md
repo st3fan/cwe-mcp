@@ -31,6 +31,28 @@ The [SHA-256 pin](bundle.sha256) is part of the source tree. Keep the archive
 and generated data out of Git. Installing or repacking requires neither an API
 key nor a network connection after [source setup](../README.md#install-from-source).
 
+## Image tags
+
+The [CI workflow](../.github/workflows/ci.yml) publishes `ghcr.io/st3fan/cwe-mcp`
+after the application checks and both native image tests pass:
+
+| Event | Docker tags |
+| --- | --- |
+| Push to `main` | `develop` |
+| Publish a stable GitHub Release tagged `v1.2.3` or `1.2.3` | `1.2.3` and `latest` |
+| Pull request, tag push alone, prerelease or data release | None |
+
+Use three numeric version components without leading zeros or suffixes. Publish
+from the intended release commit. Each stable release moves `latest`, even for
+an older maintenance line. `develop` moves independently of `latest`.
+
+CI combines the tested Linux AMD64 and ARM64 images without rebuilding them.
+The assembly log records both platform digests and the multi-platform digest.
+Only the publishing job can write packages. It publishes the version before
+moving `latest` and checks each tag against the assembled digest. Check the
+workflow summary for the verified references. Publication does not change
+package visibility or deploy the image.
+
 ## Updates and rollback
 
 The [Compose example](../compose.yaml) defaults to `ghcr.io/st3fan/cwe-mcp:latest`.
