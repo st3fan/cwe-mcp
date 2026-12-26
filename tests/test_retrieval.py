@@ -11,8 +11,8 @@ from typer.testing import CliRunner
 from cwe_mcp.catalog_store import _publish
 from cwe_mcp.catalog_xml import parse_catalog
 from cwe_mcp.cli import app
-from cwe_mcp.index import Collection, Corpus, publish
-from cwe_mcp.search import Query, Traversal, rank
+from cwe_mcp.index import Collection, Corpus, SearchError, publish
+from cwe_mcp.search import Query, Traversal, rank, search
 
 runner = CliRunner()
 BUILD = ["index", "build", "--version", "5.1"]
@@ -278,6 +278,9 @@ def test_search_opt_in(
     assert not json.loads(runner.invoke(app, semantic, input="...").stdout)["hits"]
     assert runner.invoke(app, hybrid, input="x" * 4097).exit_code == 1
     assert runner.invoke(app, SEARCH, input="private wording").exit_code == 0
+    collection = Collection.read(Corpus.read(release), release.parent / "indexes/5.1")
+    with pytest.raises(SearchError, match="mode"):
+        asyncio.run(search(collection, "private wording", mode="offline"))  # type: ignore[arg-type]
     assert not embeddings
     result = runner.invoke(app, semantic, input=" private   wording ")
     assert "private" not in result.output
@@ -303,6 +306,37 @@ def test_search_opt_in(
         and "private" not in failure.stderr
     )
     assert "provider" in failure.stderr
+
+
+def test_equal_fusion_scores_at_cutoff(release: Path) -> None:
+    template = Corpus.read(release).catalog
+    entries = {
+        i: template.entries[1].model_copy(update={"id": i}) for i in range(1, 40)
+    }
+    corpus = Corpus(
+        template.model_copy(update={"entries": entries}),
+        "test",
+        dict.fromkeys(entries, "needle"),
+    )
+    # Keyword ranks follow ID. Swapping semantic ranks gives four equal
+    # reciprocal sums of 5/198 at positions 18–21, as in the CWE 5.1 tie.
+    vectors = np.zeros((39, 1536), dtype=np.float32)
+    vectors[:, 0] = np.linspace(0.95, 0.45, 39)
+    vectors[:, 1] = np.sqrt(1 - vectors[:, 0] ** 2)
+    vectors[[5, 11, 27, 38]] = vectors[[38, 27, 11, 5]]
+    directory = release.parent / "ties"
+    publish(corpus, directory, vectors)
+    vector = np.zeros(1536, dtype=np.float32)
+    vector[0] = 1
+    results = rank(
+        Collection.read(corpus, directory),
+        Query.parse("needle"),
+        "hybrid",
+        19,
+        candidates=False,
+        vector=vector,
+    )
+    assert [hit.id for hit in results.hits[-2:]] == [6, 12]
 
 
 def test_channel_cutoffs_and_expansion(release: Path) -> None:
