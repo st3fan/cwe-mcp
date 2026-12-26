@@ -1,9 +1,10 @@
 import asyncio
 import json
 import re
+import sys
 from importlib.metadata import version
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 from pydantic import Field, ValidationError, field_validator
@@ -16,6 +17,8 @@ from .scoring import Run, score_runs
 app = typer.Typer(add_completion=False)
 catalog = typer.Typer(help="Build and query the local CWE catalog.")
 app.add_typer(catalog, name="catalog")
+index = typer.Typer(help="Build local search indexes.")
+app.add_typer(index, name="index")
 evaluation = typer.Typer(help="Check cases, collect a baseline and score predictions.")
 app.add_typer(evaluation, name="eval")
 
@@ -98,6 +101,59 @@ def get(
     if result is None:
         typer.echo(f"Unknown CWE identifier in release {version}.", err=True)
         raise typer.Exit(1)
+    typer.echo(result.model_dump_json(indent=2))
+
+
+class IndexSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="CWE_MCP_")
+    index_dir: Path | None = None
+
+
+def _index_paths(version: str) -> tuple[Path, Path]:
+    root = _catalog_root(version)
+    directory = IndexSettings().index_dir or root / "indexes" / version
+    if not directory.is_absolute():
+        raise typer.BadParameter("Set CWE_MCP_INDEX_DIR to an absolute directory.")
+    return root / version, directory
+
+
+@index.command("build")
+def build_index(
+    version: Annotated[str, typer.Option("--version")],
+    mode: Literal["keyword"] = "keyword",
+) -> None:
+    """Build an immutable index from an installed catalog."""
+    from .index import Corpus, SearchError, publish
+
+    release, directory = _index_paths(version)
+    try:
+        manifest = publish(Corpus.read(release), directory)
+    except (CatalogError, SearchError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(manifest.model_dump_json())
+
+
+@catalog.command()
+def search(
+    version: str = RELEASE.version,
+    limit: Annotated[int, typer.Option(min=1, max=50)] = 10,
+) -> None:
+    """Read a UTF-8 query from stdin and search the installed index offline."""
+    from .index import Collection, Corpus, SearchError
+    from .search import MAX_QUERY_BYTES
+    from .search import search as rank
+
+    release, directory = _index_paths(version)
+    try:
+        query = sys.stdin.buffer.read(MAX_QUERY_BYTES + 1).decode()
+        result = rank(Collection.read(Corpus.read(release), directory), query, limit)
+    except UnicodeDecodeError:
+        typer.echo("Expected UTF-8 input.", err=True)
+        raise typer.Exit(1) from None
+    except (CatalogError, SearchError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
     typer.echo(result.model_dump_json(indent=2))
 
 
