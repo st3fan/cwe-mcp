@@ -109,9 +109,10 @@ def get(
 
 @app.command()
 def serve() -> None:
-    """Run the MCP server over stdio."""
-    if os.getenv("CWE_MCP_TRANSPORT", "stdio") != "stdio":
-        raise typer.BadParameter("Set CWE_MCP_TRANSPORT to stdio.")
+    """Run MCP over stdio or authenticated Streamable HTTP."""
+    transport = os.getenv("CWE_MCP_TRANSPORT", "stdio")
+    if transport not in ("stdio", "http"):
+        raise typer.BadParameter("Set CWE_MCP_TRANSPORT to stdio or http.")
     root = _catalog_root(RELEASE.version)
     # FastMCP initializes settings, logs and tracing at import time. Keep SDK
     # diagnostics (including malformed messages) out of this dedicated process.
@@ -127,9 +128,18 @@ def serve() -> None:
         from .server import run_stdio, tools
 
         records = load_catalog(root / RELEASE.version)
-        asyncio.run(run_stdio(tools(records)))
+        server = tools(records)
+        if transport == "http":
+            from .server_http import run_http
+
+            run_http(server)
+        else:
+            asyncio.run(run_stdio(server))
     except CatalogError:
         typer.echo("Cannot verify the local CWE catalog.", err=True)
+        raise typer.Exit(1) from None
+    except ValidationError:
+        typer.echo("Check CWE_MCP_BEARER_TOKEN and HTTP settings.", err=True)
         raise typer.Exit(1) from None
     except ExceptionGroup, ValueError, RuntimeError, OSError:
         typer.echo("MCP server failed. Check settings and message size.", err=True)

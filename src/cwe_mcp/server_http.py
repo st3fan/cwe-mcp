@@ -1,0 +1,117 @@
+"""Stateless MCP over HTTP. The access boundary also covers health and routing errors."""
+
+import os
+import re
+from hmac import compare_digest
+from ipaddress import IPv4Address, IPv6Address
+from typing import Self
+from urllib.parse import urlsplit
+
+import uvicorn
+from fastmcp import FastMCP
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from starlette.datastructures import Headers
+from starlette.responses import Response
+from starlette.types import Receive, Scope, Send
+
+from .server import MAX_MESSAGE_BYTES
+
+
+class HTTPSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="CWE_MCP_", hide_input_in_errors=True)
+
+    bearer_token: SecretStr
+    http_host: IPv4Address | IPv6Address = IPv4Address("127.0.0.1")
+    http_port: int = Field(default=8000, ge=1, le=65535)
+    http_allowed_hosts: tuple[str, ...] = ("127.0.0.1", "localhost", "[::1]")
+    http_allowed_origins: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def check_access(self) -> Self:
+        token = self.bearer_token.get_secret_value()
+        if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) or token == os.getenv(
+            "OPENAI_API_KEY"
+        ):
+            raise ValueError("Supply a distinct bearer token")
+        label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+        authority = rf"(?:{label}(?:\.{label})*|\[[0-9a-fA-F:]+\])(?::[0-9]{{1,5}})?"
+        if (
+            not self.http_allowed_hosts
+            or any(
+                not re.fullmatch(authority, host) for host in self.http_allowed_hosts
+            )
+            or any(
+                not re.fullmatch(r"https?://" + authority, origin)
+                for origin in self.http_allowed_origins
+            )
+        ):
+            raise ValueError("Use explicit hosts and origins")
+        for entry in (*self.http_allowed_hosts, *self.http_allowed_origins):
+            # urlsplit validates IPv6 literals and port range on access.
+            if urlsplit(entry if "://" in entry else "//" + entry).port == 0:
+                raise ValueError("Invalid port")
+        return self
+
+
+def run_http(server: FastMCP) -> None:
+    settings = HTTPSettings.model_validate({})
+    token = settings.bearer_token.get_secret_value().encode()
+    hosts = {host.lower() for host in settings.http_allowed_hosts}
+    hosts |= {
+        f"{host}:{settings.http_port}"
+        for host in hosts
+        if urlsplit("//" + host).port is None
+    }
+    mcp = server.http_app(
+        path="/mcp",
+        stateless_http=True,
+        max_request_body_size=MAX_MESSAGE_BYTES,
+        # Validate exact authorities and origins outside the entire router.
+        host_origin_protection=False,
+    )
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await mcp(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        auth = headers.getlist("authorization")
+        scheme, _, value = auth[0].partition(" ") if len(auth) == 1 else ("", "", "")
+        host = headers.getlist("host")
+        origins = headers.getlist("origin")
+        if scheme.lower() != "bearer" or not compare_digest(
+            value.encode("latin-1"), token
+        ):
+            response = Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+        elif (
+            len(host) != 1
+            or host[0].lower() not in hosts
+            or (
+                origins
+                and (
+                    len(origins) != 1 or origins[0] not in settings.http_allowed_origins
+                )
+            )
+        ):
+            response = Response(status_code=403)
+        elif scope["path"] == "/healthz" and scope["method"] == "GET":
+            response = Response("ready", media_type="text/plain")
+        else:
+            scope["headers"] = [
+                (k, v) for k, v in scope["headers"] if k != b"authorization"
+            ]
+            await mcp(scope, receive, send)
+            return
+        await response(scope, receive, send)
+
+    uvicorn.run(
+        app,
+        host=str(settings.http_host),
+        port=settings.http_port,
+        lifespan="on",
+        proxy_headers=False,
+        access_log=False,
+        log_config=None,
+        ws="none",
+    )
