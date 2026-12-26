@@ -32,7 +32,7 @@ jobs:
         run: |
           uv run ruff format --check .
           uv run ruff check .
-          uv run mypy src tests
+          uv run mypy src tests distribution
       - name: Test the CLI
         run: uv run pytest
       - name: Build and smoke-test the wheel

@@ -40,4 +40,4 @@ extend-exclude = [".agents", ".amp", ".claude"]
 strict = true
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "distribution"]

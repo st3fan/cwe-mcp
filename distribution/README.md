@@ -1,0 +1,76 @@
+# CWE data bundle
+
+`cwe-5.1-r1.tar` freezes the catalog and both search indexes for image builds.
+The [SHA-256 pin](bundle.sha256) is part of the source tree. Keep the archive
+and generated data out of Git. Installing or repacking requires neither an API
+key nor a network connection after [source setup](../README.md#install-from-source).
+
+## Verify and reproduce the archive
+
+From the repository root, put the reviewed archive in a working directory
+outside the checkout. Set `work` to that directory. Use fresh output paths:
+
+```sh
+.venv/bin/python distribution/bundle.py install "$work/cwe-5.1-r1.tar" "$work/data"
+.venv/bin/python distribution/bundle.py pack \
+  "$work/data/5.1" "$work/data/indexes/5.1" "$work/repacked.tar"
+cmp "$work/cwe-5.1-r1.tar" "$work/repacked.tar"
+```
+
+`install` checks the pin before reading the tar, accepts only the seven expected
+regular files in order and checks both manifests before moving the staged data
+into place. `pack` also accepts the original catalog version directory and hybrid
+index directory. It verifies them, normalizes USTAR headers (UID, GID and time
+zero, mode 0444), checks the result by installing a temporary copy and prints
+the candidate digest. It never updates the pin.
+
+## Provenance of revision 1
+
+The [MITRE CWE 5.1 ZIP](https://cwe.mitre.org/data/xml/cwec_v5.1.xml.zip)
+dated 2026-12-16 yields 985 weaknesses, 431 groupings, 63 views and 1,083
+external references. The catalog and vector generation runs preceded the
+[catalog commit](https://github.com/st3fan/cwe-mcp/commit/e0fddc3ed8ba55a150766337924756c9f05eb698)
+and [embedding commit](https://github.com/st3fan/cwe-mcp/commit/bd650a143698dc02f1c84286e70ae04aaf2639d4), respectively. The
+catalog and BM25 rebuild using the frozen vectors on
+[the packaging base](https://github.com/st3fan/cwe-mcp/commit/951c8194e129cf0f9066f6f7f45164f662a746ea)
+matched every original file byte for byte.
+
+On 2026-12-26 the OpenAI Python SDK 3.76.1 sent only 1,479 public `fields-v1`
+catalog rows to `text-embedding-3-small`. The index stores 1,536-dimensional
+unit vectors as little-endian float32. BM25 uses `unicode-words-v1`, bm25s
+0.3.17 (Lucene, k1 1.5, b 0.75) and NumPy 2.5.5. Both manifests use format 1.
+
+| Input or output | SHA-256 |
+| --- | --- |
+| MITRE ZIP | `e04ddb2205652ad60d85116333e20b88f136229b9207b34b6b43dcff15257a56` |
+| `5.1/manifest.json` | `50f8ee77c38bd68c16e229c4f9c93acd68f024cd65f346ebb2bfb2d926a392c9` |
+| `indexes/5.1/manifest.json` | `df2dfc31286f19f56fff9a1f94374eee7011b351a1b04bb2eca3a91cef6b77b6` |
+| `cwe-5.1-r1.tar` (16,414,720 bytes) | `d654d73a08e223103408a67f8a6403586a51da4d8b87af243642ac07a5aac6b6` |
+
+The catalog manifest covers `entries.jsonl`, `references.jsonl` and
+`CWE-TERMS.txt`. The index manifest binds `bm25.json` and `vectors.f32` to
+the catalog manifest, ordered rows and model. No user reports are inputs.
+
+## Redistribution and refresh
+
+- Keep `5.1/CWE-TERMS.txt` with every copy. [MITRE's license](https://cwe.mitre.org/about/termsofuse.html)
+  permits copying with its copyright designation and license. The project's
+  [Apache-2.0 license](../LICENSE) covers the code separately.
+- The vectors are static API output for catalog search. No model weights or
+  API access are distributed. The [OpenAI Services Agreement](https://openai.com/policies/services-agreement/)
+  (§§3–4, 17) assigns output rights and restricts competing model development.
+  This index trains no model. The [Service Terms](https://openai.com/policies/service-terms/)
+  discuss distribution of API output (§1) and forbid redistribution of licensed
+  modules (§10). The project builds the index from API responses. It includes
+  no OpenAI-supplied module. The [publication policy](https://openai.com/policies/sharing-publication-policy/)
+  does not specifically address vector indexes. Confirm the generating account's
+  terms and resolve any additional restrictions before uploading.
+- For a refresh, review the [source pin](../README.md#catalog-integrity-and-layout)
+  and rebuild the catalog. A [new embedding run](../README.md#preview-a-hybrid-index)
+  costs money, requires approval and can produce different bytes. Use a new
+  data revision. Compare two clean assemblies, review the notices and digests,
+  and update the provenance and pin together. Test installation from that pin.
+- Obtain separate approval for the exact tag, source commit and asset. Use a
+  dedicated GitHub Release (revision 1: `data-cwe-5.1-r1`) with `--latest=false`.
+  Download the versioned asset afresh and verify it with `install` before using
+  it in image builds. Never replace a published asset or use a latest URL.
