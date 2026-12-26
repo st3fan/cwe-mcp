@@ -1,0 +1,28 @@
+[build-system]
+requires = ["uv_build>=0.14,<0.15"]
+build-backend = "uv_build"
+
+[project]
+name = "cwe-mcp"
+version = "0.0.0"
+description = "Classify reported software vulnerabilities using MITRE's CWE catalog"
+readme = "README.md"
+requires-python = ">=3.15"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["typer>=0.30.1"]
+
+[project.scripts]
+cwe-mcp = "cwe_mcp.cli:app"
+
+[dependency-groups]
+dev = ["mypy", "pytest", "ruff"]
+
+[tool.ruff]
+extend-exclude = [".agents", ".amp", ".claude"]
+
+[tool.mypy]
+strict = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
