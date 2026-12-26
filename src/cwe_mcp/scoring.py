@@ -38,6 +38,7 @@ type Method = Literal["direct", "grounded"]
 type Outcome = Literal[
     "answered",
     "abstained",
+    "no_candidates",
     "validation_failure",
     "provider_failure",
     "retrieval_failure",
@@ -66,6 +67,19 @@ class Attempt(Record):
     estimated_usd: Decimal = Field(ge=0)
 
 
+class EmbeddingUsage(Record):
+    requests: NonNegativeInt
+    tokens: NonNegativeInt
+    estimated_usd: Decimal = Field(ge=0)
+    latency_ms: NonNegativeInt
+
+
+class EmbeddingRun(EmbeddingUsage):
+    settings: dict[Text, str | int | None]
+    catalog_sha256: Revision
+    checksums: dict[Text, Revision]
+
+
 class Collection(Record):
     pricing_date: date
     input_usd_per_million: Decimal = Field(gt=0)
@@ -81,8 +95,15 @@ class Collection(Record):
     estimated_usd: Decimal = Field(ge=0)
     elapsed_ms: NonNegativeInt
     stop_reason: Literal[
-        "complete", "budget", "requests", "duration", "tokens", "provider_error"
+        "complete",
+        "budget",
+        "requests",
+        "duration",
+        "tokens",
+        "provider_error",
+        "embedding_limit",
     ]
+    embedding: EmbeddingRun | None = None
 
 
 class Prediction(Record):
@@ -93,6 +114,7 @@ class Prediction(Record):
     raw: Recommendations | None = None
     final: Recommendations | None = None
     attempts: tuple[Attempt, ...] = ()
+    embedding: EmbeddingUsage | None = None
 
     @model_validator(mode="after")
     def check_outcome(self) -> Self:
@@ -123,6 +145,7 @@ class Run(Record):
     method: Method
     model: Text
     settings: dict[Text, str | int | FiniteFloat | bool | None]
+    answer_format: Literal["ids-v1", "explained-v1"] = "ids-v1"
     prompt_version: Text
     retrieval_version: Text | None
     predictions: tuple[Prediction, ...]
@@ -159,6 +182,14 @@ class Run(Record):
             needs_candidates = grounded and not failed
             if needs_candidates != (prediction.candidates is not None):
                 raise DatasetError("Candidate data does not match method or outcome.")
+            if prediction.outcome == "no_candidates" and prediction.candidates != ():
+                raise DatasetError("Empty retrieval requires an empty candidate list.")
+            if (
+                self.answer_format == "explained-v1"
+                and prediction.candidates == ()
+                and prediction.outcome != "no_candidates"
+            ):
+                raise DatasetError("Empty retrieval cannot count as a decision.")
             slots[slot] = prediction
         return slots
 
@@ -281,6 +312,7 @@ def _summarize(
     outcomes = Counter(
         answered=0,
         abstained=0,
+        no_candidates=0,
         missing=0,
         validation_failure=0,
         provider_failure=0,
@@ -378,6 +410,7 @@ def score_runs(
     if compare is not None:
         if (
             run.method == compare.method
+            or run.answer_format != compare.answer_format
             or run.model != compare.model
             or json.dumps(run.settings, sort_keys=True)
             != json.dumps(compare.settings, sort_keys=True)

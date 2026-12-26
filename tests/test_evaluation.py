@@ -221,6 +221,8 @@ def runs(dataset: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     # Both primary alternatives still need independent ID 1.
     edit(answers, 7, primary=[2, 7])
     edit(dataset / "batches" / "01.jsonl", 2, context="Observed.")
+    # This insufficient report must not match any miniature BM25 row.
+    edit(dataset / "batches" / "01.jsonl", 3, description="Intermittent flickering.")
     check = CliRunner().invoke(cli.app, ["eval", "check", "--dataset", str(dataset)])
     assert check.exit_code == 0, check.output
     families = json.loads(check.stdout)["families"]
@@ -299,6 +301,7 @@ def test_paired_saved_runs(runs: tuple[Path, Path]) -> None:
         "answered": 4,
         "missing": 1,
         "abstained": 1,
+        "no_candidates": 0,
         "provider_failure": 1,
         "validation_failure": 1,
         "retrieval_failure": 0,
@@ -446,11 +449,29 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> list[httpx2.Request]:
         requests.append(request)
         if len(requests) == 1:
             return httpx2.Response(503, json={"error": {"message": "private error"}})
+        choices = [
+            {
+                "id": number,
+                "role": role,
+                "explanation": "Private explanation",
+                "review_justification": None,
+            }
+            for number, role in [
+                (999, "primary"),
+                (2, "alternative"),
+                (1, "coexisting"),
+            ]
+        ]
         outputs = [
-            '{"abstain":false,"ranked":[999,2,1],"coexisting":[1]}',
-            '{"abstain":true,"ranked":[],"coexisting":[]}',
+            json.dumps({"ranked": choices, "missing_evidence": None}),
+            json.dumps({"ranked": [], "missing_evidence": "Private question"}),
             "private invalid response",
-            '{"abstain":true,"ranked":[2],"coexisting":[]}',
+            json.dumps(
+                {
+                    "ranked": [dict(choices[1], role="primary")],
+                    "missing_evidence": "Private question",
+                }
+            ),
         ]
         return httpx2.Response(
             200,
@@ -549,6 +570,10 @@ def test_retrieval_empty_preview(
     args = ["eval", "retrieval", "--dataset", str(dataset)]
     preview = json.loads(CliRunner().invoke(cli.app, args).stdout)
     assert preview["slots"] == preview["batches"] == 0 and preview["excluded"] == 60
+    assert "No reviewed" in CliRunner().invoke(cli.app, [*args, "--live"]).stderr
+    args[1] = "grounded"
+    plan = json.loads(CliRunner().invoke(cli.app, args).stdout)
+    assert plan["slots"] == plan["embedding"]["batches"] == 0
     assert "No reviewed" in CliRunner().invoke(cli.app, [*args, "--live"]).stderr
 
 
@@ -698,6 +723,127 @@ def collect_args(path: Path) -> list[str]:
     ]
 
 
+def test_matched_collection(
+    runs: tuple[Path, Path],
+    provider: list[httpx2.Request],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    directory = runs[0].parent
+    _publish(directory, CATALOG)
+    monkeypatch.setenv("CWE_MCP_CATALOG_DIR", str(directory))
+    monkeypatch.setenv("CWE_MCP_INDEX_DIR", str(directory / "hybrid"))
+    monkeypatch.delenv("CWE_MCP_BASELINE_MAX_INPUT_TOKENS")
+    monkeypatch.setenv("CWE_MCP_BASELINE_MAX_USD", "0.20")
+    monkeypatch.setenv("CWE_MCP_EMBEDDING_PRICING_DATE", "2026-12-26")
+    monkeypatch.setenv("CWE_MCP_EMBEDDING_USD_PER_MILLION", "1")
+    monkeypatch.setenv("CWE_MCP_EMBEDDING_MAX_USD", "0.01")
+    runner = CliRunner()
+    direct = directory / "new-direct.json"
+    grounded = directory / "new-grounded.json"
+    args = ["eval", "grounded", "--dataset", str(directory)]
+    preview = json.loads(runner.invoke(cli.app, [*args, "--repetitions", "2"]).stdout)
+    assert preview["slots"] == preview["embedding"]["batches"] == 8 and not provider
+    assert preview["settings"]["max_input_tokens"] == 32768
+    assert runner.invoke(cli.app, collect_args(direct)).exit_code == 0
+    schema = json.loads(provider[0].content)["text"]["format"]
+    provider.clear()
+    publish(
+        Corpus.read(directory / "5.1"),
+        directory / "hybrid",
+        np.eye(7, 1536, dtype=np.float32),
+    )
+    respond = httpx2.AsyncHTTPTransport.handle_async_request
+    embedded: list[httpx2.Request] = []
+
+    async def simulate(
+        transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
+    ) -> httpx2.Response:
+        if request.url.path == "/v1/embeddings":
+            embedded.append(request)
+            if len(embedded) == 4:
+                return httpx2.Response(503, text="Private failure")
+            vector = [0.0] * 1536
+            vector[10 if len(embedded) == 3 else 1] = 1.0
+            return httpx2.Response(
+                200,
+                json={
+                    "object": "list",
+                    "model": "text-embedding-3-small",
+                    "data": [{"object": "embedding", "index": 0, "embedding": vector}],
+                    "usage": {"prompt_tokens": 3, "total_tokens": 3},
+                },
+            )
+        response = await respond(transport, request)
+        if len(provider) == 3:
+            data = response.json()
+            data["output"][0]["content"][0]["text"] = json.dumps(
+                {
+                    "ranked": [
+                        {
+                            "id": 2,
+                            "role": "primary",
+                            "explanation": "Private reason",
+                            "review_justification": None,
+                        }
+                    ],
+                    "missing_evidence": None,
+                }
+            )
+            return httpx2.Response(200, json=data)
+        return response
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", simulate)
+    run = runner.invoke(cli.app, [*args, "--live", "--output", str(grounded)])
+    assert run.exit_code == 0, (run.exception, run.output)
+    assert json.loads(provider[0].content)["text"]["format"] == schema
+    saved = json.loads(grounded.read_bytes())
+    assert (
+        saved["method"] == "grounded"
+        and saved["collection"]["embedding"]["tokens"] == 9
+    )
+    # Both failed requests retain their full reservation, not just known usage.
+    failed_bytes = len(json.loads(embedded[-1].content)["input"][0].encode())
+    expected = (32768 + 3 * 2048) + 2 * (123 + 3 * 21) + 9 + failed_bytes
+    assert Decimal(saved["collection"]["estimated_usd"]) == Decimal(expected) / 1000000
+    assert "Private" not in run.output + grounded.read_text()
+    assert [p["outcome"] for p in saved["predictions"]] == [
+        "validation_failure",
+        "answered",
+        "no_candidates",
+        "retrieval_failure",
+    ]
+    assert len(provider) == 3 and len(embedded) == 4
+    assert saved["predictions"][0]["raw"]["ranked"][0] == 999
+    assert saved["predictions"][0]["final"] is None
+    assert saved["predictions"][1]["final"]["ranked"] == [2]
+    assert saved["predictions"][2]["candidates"] == []
+    assert saved["predictions"][3]["candidates"] is None
+    scored = runner.invoke(cli.app, score_args(direct, grounded))
+    assert scored.exit_code == 0, scored.output
+    report = json.loads(scored.stdout)
+    assert (
+        report["integrity_passed"]
+        and report["clean"]["grounded"]["metrics"]["appropriate_abstention"]["value"]
+        == 0
+    )
+    assert report["clean"]["grounded"]["outcomes"]["no_candidates"] == 1
+    edit(direct, 1, answer_format="ids-v1", prompt_version="direct-v1")
+    assert runner.invoke(cli.app, score_args(direct, grounded)).exit_code == 1
+    saved["predictions"][2]["outcome"] = "abstained"
+    grounded.write_text(json.dumps(saved))
+    assert runner.invoke(cli.app, score_args(grounded)).exit_code == 1
+
+    monkeypatch.setenv("CWE_MCP_EMBEDDING_MAX_REQUESTS", "1")
+    embedded.clear()
+    provider.clear()
+    partial = directory / "partial-grounded.json"
+    stopped = runner.invoke(cli.app, [*args, "--live", "--output", str(partial)])
+    assert stopped.exit_code == 1 and len(embedded) == 1
+    assert json.loads(stopped.stdout)["stop_reason"] == "embedding_limit"
+    scores = json.loads(runner.invoke(cli.app, score_args(partial)).stdout)
+    assert scores["clean"]["grounded"]["outcomes"]["missing"] == 3
+
+
 def test_direct_baseline_round_trip(
     runs: tuple[Path, Path],
     provider: list[httpx2.Request],
@@ -746,6 +892,8 @@ def test_direct_baseline_round_trip(
     for private in [
         case.description,
         answer.rationale,
+        "Private explanation",
+        "Private question",
         "private error",
         "private invalid response",
         "fake-test-credential",
