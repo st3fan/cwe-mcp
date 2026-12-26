@@ -7,6 +7,7 @@ import subprocess
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 import httpx
 from mcp import Client
@@ -24,12 +25,26 @@ RATES = {
     "CWE_MCP_REASONING_OUTPUT_USD_PER_MILLION": "2",
 }
 PROXY = {"CWE_MCP_HTTP_ALLOWED_HOSTS": '["cwe.example.org","127.0.0.1:8000"]'}
+COMPOSE = [
+    "compose",
+    "-p",
+    f"cwe-check-{os.getpid()}",
+    "--env-file",
+    "/dev/null",
+    "-f",
+    "compose.yaml",
+]
 
 
 def docker(*args: str, env: dict[str, str] | None = None, fails: bool = False) -> str:
     result = subprocess.run(
         ["docker", *args],
-        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], **(env or {})},
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": os.environ["HOME"],
+            "CWE_MCP_IMAGE": IMAGE,
+            **(env or {}),
+        },
         check=False,
         text=True,
         stdout=subprocess.PIPE,
@@ -63,7 +78,46 @@ def rejected(env: dict[str, str], message: str, *options: str) -> None:
 
 
 @contextmanager
-def running(env: dict[str, str], *, healthy: bool = True) -> Iterator[str]:
+def composed(env: dict[str, str], *, simulated: bool = False) -> Iterator[str]:
+    command = COMPOSE + (
+        ["-f", "distribution/compose.simulated.yaml"] if simulated else []
+    )
+    try:
+        docker(
+            *command,
+            "up",
+            "-d",
+            "--pull",
+            "never",
+            "--wait",
+            "--wait-timeout",
+            "45",
+            env=env,
+        )
+        container = docker(*command, "ps", "-q", "cwe-mcp", env=env)
+        assert docker("port", container, "8000/tcp") == "127.0.0.1:8000"
+        assert (
+            docker("inspect", "-f", "{{.HostConfig.ReadonlyRootfs}}", container)
+            == "true"
+        )
+        yield container
+        docker(*command, "stop", env=env)
+        assert docker("wait", container) in ("0", "143")
+    finally:
+        try:
+            docker(*command, "logs", env=env)
+        finally:
+            docker(*command, "down", env=env)
+
+
+@contextmanager
+def running(
+    env: dict[str, str], *, healthy: bool = True, simulated: bool = False
+) -> Iterator[str]:
+    options = []
+    if simulated:
+        fixture = Path(__file__).with_name("simulated.py").resolve()
+        options = ["-v", f"{fixture}:/simulated.py:ro", "--entrypoint=python"]
     container = docker(
         "run",
         "-d",
@@ -74,8 +128,10 @@ def running(env: dict[str, str], *, healthy: bool = True) -> Iterator[str]:
         "--health-interval=1s",
         "--health-start-period=1s",
         "--health-retries=10",
+        *options,
         *forward(env),
         IMAGE,
+        *(["/simulated.py", "serve"] if simulated else []),
         env=env,
     )
     try:
@@ -146,36 +202,84 @@ async def check_stdio() -> None:
         await lookup(client)
 
 
-def check_launch() -> None:
-    rejected({"CWE_MCP_BEARER_TOKEN": TOKEN}, "OPENAI_API_KEY")
-    rejected({"OPENAI_API_KEY": KEY}, "CWE_MCP_BEARER_TOKEN")
-    rejected(SECRETS | {"CWE_MCP_BEARER_TOKEN": KEY}, "CWE_MCP_BEARER_TOKEN")
-    rejected(SECRETS | MODEL, "configuration_error")
-    rejected(SECRETS | MODEL | RATES, "configuration_error")
-    rejected(SECRETS | {"CWE_MCP_REASONING_MAX_USD": "0.001"}, "limit_reached")
-    with running(SECRETS) as container:
-        assert docker("exec", container, "id", "-u") != "0"
-        docker(
-            "exec",
-            container,
-            "sh",
-            "-ec",
-            "test -r LICENSE && test -r NOTICES.txt && test ! -w data/5.1/entries.jsonl",
-        )
-        asyncio.run(check_lookup())
-    with running(
-        SECRETS
-        | PROXY
-        | MODEL
-        | RATES
-        | {"CWE_MCP_REASONING_PRICING_DATE": "2026-12-26"}
-    ):
-        asyncio.run(check_http())
-
-
-async def check_lookup() -> None:
+async def check_tools(*, simulated: bool = False) -> None:
     async with Client(URL + "/mcp", auth=BearerAuth(TOKEN)) as client:
         await lookup(client)
+        if not simulated:
+            return
+        for mode, expected in [
+            ("keyword", [(23, ["keyword"]), (59, ["keyword"])]),
+            ("hybrid", [(23, ["keyword"]), (532, ["semantic"])]),
+        ]:
+            result = await client.call_tool(
+                "search_cwe",
+                {"query": "zip slip archive traversal", "mode": mode, "limit": 2},
+            )
+            data = result.structured_content
+            assert (
+                data
+                and [(hit["id"], hit["sources"]) for hit in data["hits"]] == expected
+            )
+        result = await client.call_tool(
+            "classify_vulnerability",
+            {
+                "description": "The audit log stores plaintext passwords for every successful login. private-report",
+                "live": True,
+            },
+        )
+        data = result.structured_content
+        assert (
+            data and data["outcome"] == "answered" and data["catalog_version"] == "5.1"
+        )
+        assert [(item["id"], item["role"]) for item in data["ranked"]] == [
+            (532, "primary"),
+            (779, "alternative"),
+        ]
+        for item in data["ranked"]:
+            assert (
+                item["url"]
+                == f"https://cwe.mitre.org/data/definitions/{item['id']}.html"
+            )
+
+
+def check_launch() -> None:
+    try:
+        for env, message in [
+            ({"CWE_MCP_BEARER_TOKEN": TOKEN}, "OPENAI_API_KEY"),
+            ({"OPENAI_API_KEY": KEY}, "CWE_MCP_BEARER_TOKEN"),
+            (SECRETS | {"CWE_MCP_BEARER_TOKEN": KEY}, "CWE_MCP_BEARER_TOKEN"),
+            (SECRETS | MODEL, "configuration_error"),
+            (SECRETS | MODEL | RATES, "configuration_error"),
+            (SECRETS | {"CWE_MCP_REASONING_MAX_USD": "0.001"}, "limit_reached"),
+        ]:
+            rejected(env, message)
+            output = docker(
+                *COMPOSE, "run", "--rm", "-T", "cwe-mcp", env=env, fails=True
+            )
+            assert message in output, output
+    finally:
+        docker(*COMPOSE, "down")
+    for launch in (running, composed):
+        with launch(SECRETS) as container:
+            assert docker("exec", container, "id", "-u") != "0"
+            docker(
+                "exec",
+                container,
+                "sh",
+                "-ec",
+                "test -r LICENSE && test -r NOTICES.txt && test ! -w data/5.1/entries.jsonl",
+            )
+            asyncio.run(check_tools())
+        with launch(
+            SECRETS
+            | PROXY
+            | MODEL
+            | RATES
+            | {"CWE_MCP_REASONING_PRICING_DATE": "2026-12-26"}
+        ):
+            asyncio.run(check_http())
+        with launch(SECRETS, simulated=True):
+            asyncio.run(check_tools(simulated=True))
 
 
 if __name__ == "__main__":

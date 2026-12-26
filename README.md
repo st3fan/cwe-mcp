@@ -8,6 +8,87 @@ classify reports with OpenAI and compare direct and catalog-grounded predictions
 on reviewed cases. MCP clients can look up entries, search the catalog and
 classify reports over stdio or authenticated Streamable HTTP.
 
+## Run with Docker
+
+The Linux AMD64 and ARM64 image includes CWE 5.1 and both search indexes.
+No volume, application config file, setup job or runtime download is needed.
+Until a public image is verified, build from this checkout:
+
+```sh
+export CWE_MCP_IMAGE=cwe-mcp:local
+docker build -t "$CWE_MCP_IMAGE" .
+```
+
+Supply `OPENAI_API_KEY` and a distinct, long random `CWE_MCP_BEARER_TOKEN`
+in the runtime environment through your secret manager. Do not pass values on
+the command line. Choose **one** launch method:
+
+```sh
+docker run --rm --read-only -p 127.0.0.1:8000:8000 \
+  -e OPENAI_API_KEY -e CWE_MCP_BEARER_TOKEN "$CWE_MCP_IMAGE"
+```
+
+Or run the single service in [compose.yaml](compose.yaml) with Docker Compose:
+
+```sh
+docker compose up -d --wait
+docker compose ps
+# To stop and remove it:
+docker compose down
+```
+
+Connect a [Streamable HTTP](#streamable-http) client to `http://127.0.0.1:8000/mcp`
+with the bearer token. Call `get_cwe` with `{"identifier":"532"}` for an offline
+check. The response should link to [CWE-532](https://cwe.mitre.org/data/definitions/532.html).
+Readiness checks `GET /healthz` with the token inside the container. Neither
+readiness nor lookup spends money. Anonymous MCP and the public page are unavailable.
+
+**Privacy and access.** Docker administrators can inspect container environments.
+Avoid sharing `docker inspect` or rendered `docker compose config` output. Compose
+can read `.env` implicitly; use a trusted directory. Recreate the container to
+rotate credentials. For remote use, terminate HTTPS at a trusted reverse proxy,
+preserve Host, Origin and Authorization, and disable request body, query and
+header logging. Keep the probe's loopback Host alongside the public authority:
+
+```sh
+export CWE_MCP_HTTP_ALLOWED_HOSTS='["cwe.example.org","127.0.0.1:8000"]'
+```
+
+Include a nonstandard external port in the public authority if clients send it.
+Set `CWE_MCP_HTTP_ALLOWED_ORIGINS` only for trusted, exact origins. Compose
+forwards the listed variables; with `docker run`, add `-e NAME` for each override.
+
+**External processing and cost.** Keyword queries stay local. Semantic and hybrid
+search can send queries to OpenAI. [Classification](#classify-a-report) requires
+`live: true` and can send report text, context and catalog evidence for embedding
+and reasoning. Only submit authorized data. The image uses these estimates as of
+2026-12-26 ([check current prices](https://developers.openai.com/api/docs/pricing/)):
+
+| Stage | Model | USD per million input / output tokens | Per-call budget |
+| --- | --- | --- | --- |
+| Embedding | `text-embedding-3-small`, 1,536 dimensions | $0.02 / n/a | $0.001 |
+| Reasoning | `gpt-5.4-mini` | $0.75 / $4.50 | $0.04 |
+
+The image allows one attempt per stage and one concurrent paid call by default.
+These limits do not cap daily spend. Keep the embedding model matched to the
+bundled index. For another reasoning model set `CWE_MCP_REASONING_MODEL` and
+all three `CWE_MCP_REASONING_` settings `PRICING_DATE` (YYYY-MM-DD),
+`INPUT_USD_PER_MILLION` and `OUTPUT_USD_PER_MILLION`. Set `MAX_USD` under the
+same prefix to cover both [token limits](#classify-a-report) at those prices.
+Missing custom pricing or insufficient budgets prevent startup.
+
+For a local stdio client, use the following command without a TTY or published
+port. Disable Docker logging so it does not retain protocol output. The attached
+client can still record messages.
+
+```sh
+docker run --rm -i --read-only --log-driver=none --no-healthcheck \
+  -e OPENAI_API_KEY -e CWE_MCP_TRANSPORT=stdio "$CWE_MCP_IMAGE"
+```
+
+Other CLI commands remain available, for example `docker run --rm "$CWE_MCP_IMAGE" catalog get 532`.
+See [builds, updates, rollback and data refresh](distribution/README.md).
+
 ## Install from source
 
 On macOS or Linux, install a [current version of uv](https://docs.astral.sh/uv/getting-started/installation/)

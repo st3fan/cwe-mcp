@@ -1,0 +1,6 @@
+services:
+  cwe-mcp:
+    extra_hosts: ["api.openai.com=127.0.0.1"]
+    volumes: ["./distribution/simulated.py:/simulated.py:ro"]
+    entrypoint: ["python", "/simulated.py"]
+    command: ["serve"]
