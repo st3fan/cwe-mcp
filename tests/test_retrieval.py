@@ -11,6 +11,8 @@ from typer.testing import CliRunner
 from cwe_mcp.catalog_store import _publish
 from cwe_mcp.catalog_xml import parse_catalog
 from cwe_mcp.cli import app
+from cwe_mcp.index import Collection, Corpus, publish
+from cwe_mcp.search import Query, Traversal, rank
 
 runner = CliRunner()
 BUILD = ["index", "build", "--version", "5.1"]
@@ -243,3 +245,116 @@ def test_failed_build(
     assert not new.exists() and len(embeddings) == (0 if failure == "budget" else 1)
     monkeypatch.delenv("CWE_MCP_INDEX_DIR")
     assert runner.invoke(app, SEARCH, input="XYZ").exit_code == 0
+
+
+def test_search_opt_in(
+    release: Path, embeddings: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert runner.invoke(app, [*HYBRID, "--live"]).exit_code == 0
+    embeddings.clear()
+    semantic = [*SEARCH, "--mode", "semantic"]
+    hybrid = [*SEARCH, "--mode", "hybrid"]
+    assert (
+        json.loads(runner.invoke(app, hybrid, input="CWE-2").stdout)["hits"][0]["id"]
+        == 2
+    )
+    assert not json.loads(runner.invoke(app, semantic, input="...").stdout)["hits"]
+    assert runner.invoke(app, hybrid, input="x" * 4097).exit_code == 1
+    assert runner.invoke(app, SEARCH, input="private wording").exit_code == 0
+    assert not embeddings
+    result = runner.invoke(app, semantic, input=" private   wording ")
+    assert "private" not in result.output
+    assert json.loads(result.stdout)["hits"][0]["sources"] == ["semantic"]
+    assert embeddings == [["private wording"]]
+    assert (
+        json.loads(runner.invoke(app, hybrid, input="Second").stdout)["hits"][0]["id"]
+        == 2
+    )
+    hits = json.loads(runner.invoke(app, hybrid, input="XYZ").stdout)["hits"]
+    assert [h["id"] for h in hits] == [1, 2]
+
+    async def fail(
+        transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
+    ) -> httpx2.Response:
+        return httpx2.Response(400, text="private error")
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", fail)
+    failure = runner.invoke(app, hybrid, input="XYZ private")
+    assert (
+        failure.exit_code == 1
+        and not failure.stdout
+        and "private" not in failure.stderr
+    )
+    assert "provider" in failure.stderr
+
+
+def test_channel_cutoffs_and_expansion(release: Path) -> None:
+    template = Corpus.read(release).catalog
+    edge = template.entries[1].relationships[0].model_copy(update={"view_id": 1000})
+    entries = {}
+    texts = {}
+    vectors = np.zeros((150, 1536), dtype=np.float32)
+    # 51 excluded hits precede both lists. 52–100 only match the word,
+    # 101–149 only the vector. 150 ranks 50th in both eligible lists.
+    for i in range(1, 151):
+        record = template.entries[2 if i <= 51 else 1]
+        entries[i] = record.model_copy(
+            update={"id": i, "name": str(i), "relationships": (), "alternate_terms": ()}
+        )
+        texts[i] = "needle" if i <= 100 else "needle padding" if i == 150 else "other"
+        cosine = 1.0 if i <= 51 else 0.1 if i <= 100 else 0.6 if i == 150 else 0.8
+        vectors[i - 1, :2] = [cosine, np.sqrt(1 - cosine**2)]
+    # Two excluded parents, a repeated edge, a cycle and unrelated links.
+    entries[53].relationships = (edge, edge, edge.model_copy(update={"target_id": 3}))
+    entries[2].relationships = (edge.model_copy(update={"target_id": 53}),)
+    entries[52].relationships = (
+        edge.model_copy(update={"view_id": 5}),
+        edge.model_copy(update={"nature": "CanPrecede"}),
+    )
+    catalog = template.model_copy(update={"entries": entries})
+    corpus = Corpus(catalog, "test", texts)
+    directory = release.parent / "rank"
+    publish(corpus, directory, vectors)
+    collection = Collection.read(corpus, directory)
+    query = Query.parse("needle")
+    vector = vectors[0]
+    assert rank(collection, query, "keyword", 1, candidates=True).hits[0].id == 52
+    assert (
+        rank(collection, query, "semantic", 1, candidates=True, vector=vector)
+        .hits[0]
+        .id
+        == 101
+    )
+    hits = rank(collection, query, "hybrid", 3, candidates=True, vector=vector).hits
+    assert [h.id for h in hits] == [150, 52, 101]
+    assert hits[0].channel_ranks == {"keyword": 50, "semantic": 50}
+    expanded = rank(
+        collection, query, "expanded", 3, candidates=True, vector=vector
+    ).hits
+    # One hierarchy boost, regardless of path count: 1.25/62 > 2/110 > 1/61.
+    assert [h.id for h in expanded] == [53, 150, 52]
+    assert not expanded[2].traversal
+    assert len(expanded[0].traversal) == 3
+    assert set(expanded[0].traversal) == {
+        Traversal(seed=2, direction="forward"),
+        Traversal(seed=2, direction="reverse"),
+        Traversal(seed=3, direction="reverse"),
+    }
+    assert not rank(
+        collection, Query.parse("CWE-2"), "expanded", 5, candidates=True
+    ).hits
+    entries[52].name = "Needle"
+    assert (
+        rank(collection, query, "hybrid", 1, candidates=True, vector=vector).hits[0].id
+        == 52
+    )
+    unrelated = np.zeros(1536, dtype=np.float32)
+    unrelated[:3] = [0.2, 0.1, np.sqrt(0.95)]
+    assert not rank(
+        collection,
+        Query.parse("orchid"),
+        "hybrid",
+        1,
+        candidates=False,
+        vector=unrelated,
+    ).hits

@@ -148,6 +148,31 @@ known usage and retains reservations for unknown usage. Limits apply per
 invocation. Estimates depend on supplied prices and are not billing records.
 Failure cancels pending batches and leaves the previous directory intact.
 
+## Search with embeddings
+
+With a verified hybrid index and the live settings above, explicitly selecting
+`catalog search --mode semantic` or `--mode hybrid` sends your normalized
+query to OpenAI. Do not include sensitive data. Standalone IDs and inputs
+without word tokens stay local. Missing vectors and provider failures produce
+errors, never a silent keyword fallback. `--mode keyword` remains the default.
+
+Exact names and aliases stay first. Semantic search compares every unit
+vector and keeps cosine similarities above 0.35. Hybrid search combines the
+top 50 positive BM25 hits and top 50 qualifying semantic hits. Each channel
+contributes 1 / (60 + rank). A hit at 50 in both can beat a single-channel
+first place. Without exact or qualifying hits the list is empty. Neither
+these experimental thresholds nor high ranks imply a supported mapping.
+
+The candidate engine filters excluded entries before ranking each channel.
+Its optional expansion experiment also considers the five highest-ranked
+weaknesses **before** filtering as seeds. It follows `ChildOf` links in
+view 1000 one hop in either direction, visiting up to 50 distinct non-seeds
+in catalog order. Neighbors with query evidence can contribute ranks beyond
+50 and receive one 25% boost to their own reciprocal-rank sum, regardless
+of path count. They have no guaranteed slots. Hits preserve mapping notes,
+channel ranks and traversal direction. Compare expansion against plain fusion
+before selecting a candidate strategy.
+
 ## Check cases and score predictions offline
 
 After building the catalog, run this from the repository root:
