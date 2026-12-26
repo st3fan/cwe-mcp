@@ -4,9 +4,8 @@
 reported vulnerabilities using MITRE's Common Weakness Enumeration (CWE).
 
 **Current status:** the CLI can build and search a local copy of CWE 5.1,
-check evaluation cases, collect a direct OpenAI baseline and score saved
-predictions offline. Grounded classification and the MCP server are
-not available yet.
+classify reports with OpenAI, check evaluation cases, collect a direct
+baseline and score saved predictions offline. The MCP server is not available yet.
 
 ## Install from source
 
@@ -172,6 +171,61 @@ in catalog order. Neighbors with query evidence can contribute ranks beyond
 of path count. They have no guaranteed slots. Hits preserve mapping notes,
 channel ranks and traversal direction. Compare expansion against plain fusion
 before selecting a candidate strategy.
+
+## Classify a report
+
+**`classify --live` sends data to OpenAI and incurs charges.** Supply a verified
+hybrid index, `OPENAI_API_KEY` and the [embedding settings](#preview-a-hybrid-index).
+Set the reasoning model and limits separately. Check [current prices](https://developers.openai.com/api/docs/pricing/)
+before using these example USD rates per million tokens:
+
+```sh
+export CWE_MCP_REASONING_MODEL=gpt-5.4-mini
+export CWE_MCP_REASONING_PRICING_DATE=2026-12-26
+export CWE_MCP_REASONING_INPUT_USD_PER_MILLION=0.75
+export CWE_MCP_REASONING_OUTPUT_USD_PER_MILLION=4.50
+export CWE_MCP_REASONING_MAX_USD=0.04
+uv run cwe-mcp classify --live <<'EOF'
+{"description":"The audit log records plaintext passwords.","context":"The login handler logs every submitted field."}
+EOF
+```
+
+Read one UTF-8 JSON object from stdin, at most 32 KiB including JSON syntax.
+`description` is required. `context` is optional. Both must be nonblank strings
+when supplied, at most 4,096 UTF-8 bytes together including the joining newline.
+Do not submit confidential information. The application does not save reports
+or history. The shell and anything capturing stdout may retain sensitive text.
+
+For hybrid search the normalized combined text goes to the embeddings endpoint
+when a query vector is needed. The Responses request includes the original
+fields, up to ten eligible or review-required candidates, their descriptions,
+mapping guidance and relationships within the pool. No examples are appended.
+The model gets no tools, history or fallback provider. Requests set `store=false`;
+OpenAI's data policies still apply. The application disables agent instrumentation.
+
+On success stdout contains JSON with `catalog_version` and `outcome`:
+
+- `answered`: `ranked` starts with the primary, followed by up to four alternatives
+  or independent `coexisting` weaknesses. Each has a numeric `id`, catalog `name`
+  and `url`, `role`, explanation and, where required, a review justification.
+- `abstained`: `missing_evidence` explains what facts are needed.
+- `no_candidates`: retrieval found no permitted candidates. No reasoning call ran.
+
+Any invalid recommendation rejects the entire answer. Eligibility and membership
+checks cannot verify the truth of an explanation. Treat output as untrusted text.
+Invalid input, missing consent, artifact problems, `configuration_error`,
+`retrieval_failure`, `provider_failure`, `invalid_output`, `limit_reached` or `busy`
+produce a nonzero exit and a diagnostic on stderr instead of a classification.
+
+Optional `CWE_MCP_REASONING_` settings: `MAX_REQUESTS` (1), `RETRIES` for transient
+errors (0, maximum 2), `TIMEOUT_SECONDS` per reasoning attempt (30), `MAX_SECONDS`
+across both stages (60), `CONCURRENCY` per shared classifier (1, maximum 16),
+`MAX_INPUT_TOKENS` (32,768) and `MAX_OUTPUT_TOKENS` (2,048). Raise both the
+request and cost limits if enabling retries. The serialized request plus 256
+bytes of framing must fit the input allowance at one token per byte. Excess
+input fails without truncation. Each stage reserves its own estimated maximum
+before sending and keeps the reserve for unknown usage. Both budgets apply per
+invocation; cancellation cannot guarantee that OpenAI stops work or billing.
 
 ## Check cases and score predictions offline
 

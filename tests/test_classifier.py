@@ -5,11 +5,13 @@ from pathlib import Path
 import httpx2
 import numpy as np
 import pytest
+from typer.testing import CliRunner
 
 from cwe_mcp.catalog_store import _publish
 from cwe_mcp.catalog_xml import parse_catalog
 from cwe_mcp.classification import Answer, ClassificationError, NoCandidates, Report
 from cwe_mcp.classifier import Classifier
+from cwe_mcp.cli import app
 from cwe_mcp.index import Collection, Corpus, publish
 
 REPORT = Report(
@@ -245,3 +247,45 @@ def test_concurrency_deadline_and_cancellation(
         assert len(provider.calls) == 6
 
     asyncio.run(exercise())
+
+
+def test_classification_cli(
+    collection: Collection, provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    raw = REPORT.model_dump_json()
+    args = ["classify", "--live"]
+    assert "--live" in runner.invoke(app, ["classify"], input=raw).stderr
+    for invalid in [
+        b"private\xff",
+        b'{"description":"private","prompt":"other"}',
+        raw.encode() + b" " * 32768,
+    ]:
+        rejected = runner.invoke(app, args, input=invalid)
+        assert (
+            rejected.exit_code == 1
+            and not rejected.stdout
+            and "private" not in rejected.stderr.lower()
+        )
+    with monkeypatch.context() as context:
+        context.delenv("OPENAI_API_KEY")
+        assert "configuration_error" in runner.invoke(app, args, input=raw).stderr
+    assert not provider.calls
+    answer = runner.invoke(app, args, input=raw)
+    assert answer.exit_code == 0 and json.loads(answer.stdout)["ranked"][0]["id"] == 2
+    provider.output = json.dumps(
+        {"ranked": [], "missing_evidence": "Which check failed?"}
+    )
+    abstention = runner.invoke(app, args, input=raw)
+    assert (
+        abstention.exit_code == 0
+        and json.loads(abstention.stdout)["outcome"] == "abstained"
+    )
+    provider.output = "private malformed answer"
+    failed = runner.invoke(app, args, input=raw)
+    assert (
+        failed.exit_code == 1
+        and not failed.stdout
+        and "invalid_output" in failed.stderr
+    )
+    assert "private" not in failed.stderr.lower()
