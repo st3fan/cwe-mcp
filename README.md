@@ -3,9 +3,9 @@
 `cwe-mcp` aims to help security engineers and automated review tools classify
 reported vulnerabilities using MITRE's Common Weakness Enumeration (CWE).
 
-**Current status:** the CLI can build and query a local copy of CWE 5.1,
+**Current status:** the CLI can build and search a local copy of CWE 5.1,
 check evaluation cases, collect a direct OpenAI baseline and score saved
-predictions offline. Search, grounded classification and the MCP server are
+predictions offline. Grounded classification and the MCP server are
 not available yet.
 
 ## Install from source
@@ -78,6 +78,39 @@ both the data and its manifest. A repeat build reuses identical files and never
 overwrites a different release directory. If a build fails, keep the old data,
 build into a fresh root and verify lookup there before switching over.
 Keep downloaded and generated files out of Git.
+
+## Search the catalog offline
+
+After installing the catalog, build once and pipe a query to the CLI:
+
+```sh
+uv run --offline cwe-mcp index build --version 5.1 --mode keyword
+printf 'Zip Slip' | uv run --offline cwe-mcp catalog search --limit 5
+```
+
+Search reads up to 4,096 UTF-8 bytes from standard input, including newlines.
+The default limit is 10 (1–50). `truncated` indicates additional hits. A
+standalone numeric ID or `CWE-` ID resolves locally. Exact names and aliases
+come first, including both CWE-23 and CWE-59 for “Zip Slip”. Positive BM25
+matches follow, breaking ties by numeric ID. An empty list means no matches.
+Search includes excluded entries; check status and eligibility before mapping.
+
+The immutable index lives at `indexes/5.1/` under the catalog root. Set
+`CWE_MCP_INDEX_DIR` to an absolute path to select another index directory.
+Use a fresh path for changes. The builder stages and verifies files before
+publishing and reuses an identical collection. The manifest binds the local
+catalog digest, ordered IDs and text hashes, preparation, tokenizer, BM25
+settings, library versions, count and file checksums. Keep the catalog and
+index under trusted control. A missing or incompatible index fails search
+without affecting `catalog get`. Neither command rebuilds files.
+
+`fields-v1` uses ascending IDs. For weaknesses it joins name, aliases in
+source order, description and extended description; for groupings and views
+it joins name with summary or objective. It applies NFC normalization, trims
+and collapses whitespace per field, skips empty fields, joins with newlines
+and rejects rows over 4,096 bytes. `unicode-words-v1` case-folds and splits
+on non-alphanumeric characters. `bm25.json` stores the sorted vocabulary and
+sparse Lucene BM25 scores, without executable serialization.
 
 ## Check cases and score predictions offline
 
