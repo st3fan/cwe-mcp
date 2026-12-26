@@ -1,6 +1,7 @@
 import asyncio
 import json
-import re
+import logging
+import os
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -10,6 +11,7 @@ import typer
 from pydantic import Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .catalog import parse_identifier
 from .catalog_store import RELEASE, CatalogError, build_catalog, load_catalog
 from .evaluation import DatasetError, Split, check_dataset
 from .scoring import Run, score_runs
@@ -90,11 +92,12 @@ def get(
 ) -> None:
     """Look up a CWE entry offline and print JSON."""
     root = _catalog_root(version)
-    match = re.fullmatch(r"(?:CWE-)?([1-9][0-9]{0,9})", identifier, re.IGNORECASE)
-    if not match:
-        raise typer.BadParameter("Expected a CWE identifier such as CWE-79 or 79.")
     try:
-        result = load_catalog(root / version).lookup(int(match[1]))
+        number = parse_identifier(identifier)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    try:
+        result = load_catalog(root / version).lookup(number)
     except CatalogError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
@@ -102,6 +105,35 @@ def get(
         typer.echo(f"Unknown CWE identifier in release {version}.", err=True)
         raise typer.Exit(1)
     typer.echo(result.model_dump_json(indent=2))
+
+
+@app.command()
+def serve() -> None:
+    """Run the MCP server over stdio."""
+    if os.getenv("CWE_MCP_TRANSPORT", "stdio") != "stdio":
+        raise typer.BadParameter("Set CWE_MCP_TRANSPORT to stdio.")
+    root = _catalog_root(RELEASE.version)
+    # FastMCP initializes settings, logs and tracing at import time. Keep SDK
+    # diagnostics (including malformed messages) out of this dedicated process.
+    os.environ.update(
+        FASTMCP_ENV_FILE="",
+        FASTMCP_LOG_ENABLED="false",
+        FASTMCP_TELEMETRY_MODE="off",
+        FASTMCP_DEBUG="false",
+        OTEL_SDK_DISABLED="true",
+    )
+    logging.disable(logging.CRITICAL)
+    try:
+        from .server import run_stdio, tools
+
+        records = load_catalog(root / RELEASE.version)
+        asyncio.run(run_stdio(tools(records)))
+    except CatalogError:
+        typer.echo("Cannot verify the local CWE catalog.", err=True)
+        raise typer.Exit(1) from None
+    except ExceptionGroup, ValueError, RuntimeError, OSError:
+        typer.echo("MCP server failed. Check settings and message size.", err=True)
+        raise typer.Exit(1) from None
 
 
 class IndexSettings(BaseSettings):

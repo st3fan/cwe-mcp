@@ -1,5 +1,6 @@
 """CWE records and mapping policy, independent of storage and retrieval."""
 
+import re
 from datetime import date
 from typing import Annotated, Literal, Self
 
@@ -7,6 +8,13 @@ from pydantic import BaseModel, Field, PositiveInt, model_validator
 
 type Text = Annotated[str, Field(pattern=r"\S")]
 type Eligibility = Literal["eligible", "review_required", "excluded"]
+
+
+def parse_identifier(identifier: str) -> int:
+    match = re.fullmatch(r"(?:CWE-)?([1-9][0-9]{0,9})", identifier, re.IGNORECASE)
+    if not match:
+        raise ValueError("Expected a CWE identifier such as CWE-79 or 79.")
+    return int(match[1])
 
 
 class Suggestion(BaseModel):
