@@ -1,0 +1,41 @@
+# Technology
+
+## Runtime and application boundaries
+
+- Use Python 3.15 or newer. Support development on macOS and deployment on Linux.
+- Type all code. Use Pydantic v2 for structured data, tool inputs and outputs, and Pydantic Settings for environment validation. Prefer small, explicit functions and asynchronous network I/O.
+- Keep retrieval, classification and validation independent of the interfaces. FastMCP handlers, the Typer CLI and the optional web page call the same engine. This lets tests and evaluations exercise classification without an MCP client.
+
+## Packaging and deployment
+
+- Distribute one self-contained Docker image through GitHub Container Registry. Support `docker run` and use Docker Compose for self-hosted deployments. With credentials supplied, the image must run without volume mounts, a setup job or additional local services.
+- Read runtime settings and secrets exclusively from environment variables. Do not read application configuration files, commit secrets or bake credentials into images.
+- Keep request handling stateless. Do not persist submissions or classification histories. Use ordinary files for catalog data and indexes. Avoid databases, vector stores, brokers, distributed queues and Kubernetes.
+
+## Access and privacy
+
+- Support local stdio under the launching user's permissions and Streamable HTTP through FastMCP. Require a configured bearer token on every HTTP MCP request, including local requests. Refuse to serve HTTP MCP without a token. Do not offer OAuth or anonymous MCP access. Validate HTTP origins and require HTTPS for remote access, with TLS termination handled by the deployment.
+- Disable both the public page and its submission handler by default. Expose them only when an operator explicitly enables the web interface through an environment variable. This opt-in allows anonymous classification without granting access to MCP tools or exposing server credentials.
+- Serve a single HTML page using Starlette, Jinja2, CSS and minimal JavaScript. Call the engine on the server. Avoid a separate frontend build or general-purpose REST API.
+- Bound request sizes, concurrency and model usage. Apply configurable in-memory rate limits to anonymous submissions because the operator pays for model calls. Warn visitors against submitting confidential information and disclose what goes to OpenAI for embedding and reasoning.
+- Treat submissions, retrieved content and model output as untrusted data. Keep data separate from instructions and give the model no unnecessary tools or system access. Exclude descriptions, source code, prompts and credentials from logs and telemetry by default.
+
+## Catalog and retrieval
+
+- Use [MITRE's versioned CWE XML](https://cwe.mitre.org/data/downloads.html) as the source of truth. Parse XML defensively with the Python standard library. Preserve mapping guidance, taxonomy relationships and the context needed to distinguish weaknesses. Include MITRE's copyright designation and [license](https://cwe.mitre.org/about/termsofuse.html) with distributed copies.
+- Reproducibly build the catalog and both indexes for a specified CWE version. Ship them read-only in the image. Never download the catalog or rebuild indexes at startup or during requests. Use JSON or JSON Lines for records and metadata, and NumPy arrays without pickle for vectors.
+- Record the source, catalog version, artifact format, embedding model and vector dimensions. Reject incompatible artifacts. Changing the embedding model requires a matching index, even if dimensions are unchanged.
+- Combine BM25 keyword search via `bm25s`, semantic retrieval and deterministic taxonomy traversal. Use exhaustive NumPy vector similarity: the catalog is small enough to avoid a separate indexing service.
+
+## Model integration and classification integrity
+
+- Use Pydantic AI for reasoning, structured outputs and validation. Use its embedding support or the official OpenAI Python SDK for embeddings. Use only official OpenAI APIs initially, with no provider fallback, local inference or GPU requirement.
+- Configure reasoning and embedding models independently. Make timeouts, retries and request limits configurable. Keep provider-specific payloads outside the engine and use Pydantic AI's provider abstractions rather than a custom model framework.
+- Validate recommendations deterministically against the retrieved entries and MITRE's mapping guidance. Never return invented identifiers. Reject deprecated or prohibited mappings and cite the authoritative entries and catalog version.
+- Prefer the most specific supported underlying weakness over its consequences. Explain recommendations, distinguish alternatives from coexisting weaknesses and abstain when evidence is insufficient. Do not treat model scores as calibrated probabilities.
+
+## Development and evaluation
+
+- Use a standard `src/` Python package with CLI entry points, `pyproject.toml` and a committed `uv` lockfile. Use Ruff for linting and formatting, strict mypy for type checking, pytest for tests and GitHub Actions for CI.
+- Run ordinary tests without OpenAI credentials or live API calls. Require explicit opt-in for live integrations and model evaluations.
+- Evaluate the engine separately from software tests using versioned cases with independently reviewed expected mappings. Track top-1 accuracy, top-3 and top-5 recall, mean reciprocal rank, invalid mappings, inappropriate abstraction levels, abstention, latency and token use.
