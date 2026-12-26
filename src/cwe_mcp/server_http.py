@@ -66,6 +66,7 @@ def run_http(server: FastMCP) -> None:
     mcp = server.http_app(
         path="/mcp",
         stateless_http=True,
+        json_response=False,  # Request-scoped streams propagate disconnects.
         max_request_body_size=MAX_MESSAGE_BYTES,
         # Validate exact authorities and origins outside the entire router.
         host_origin_protection=False,
