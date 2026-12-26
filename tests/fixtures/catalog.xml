@@ -1,0 +1,97 @@
+<Weakness_Catalog Name="CWE" Version="5.1" Date="2026-12-16"
+    xmlns="http://cwe.mitre.org/cwe-8" xmlns:h="http://www.w3.org/1999/xhtml"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://cwe.mitre.org/cwe-8 http://cwe.mitre.org/data/xsd/cwe_schema_v8.0.xsd">
+  <Weaknesses>
+    <Weakness ID="1" Name="First" Status="Stable" Abstraction="Variant" Structure="Simple">
+      <Description>A <h:i>specific</h:i> case &amp; context.</Description>
+      <Extended_Description><h:p>One.</h:p><h:p>Two.<h:br/>Three.</h:p></Extended_Description>
+      <Related_Weaknesses>
+        <Related_Weakness Nature="ChildOf" CWE_ID="2" View_ID="5" Ordinal="Primary">
+          <Dimensions><Dimension Type="Language-Type">Example</Dimension></Dimensions>
+        </Related_Weakness>
+        <Related_Weakness Nature="ChildOf" CWE_ID="3" View_ID="6"/>
+      </Related_Weaknesses>
+      <Applicable_Platforms>
+        <Language Name="Python" Prevalence="Sometimes"><Note>Language note.</Note></Language>
+        <Technology Class="Web Based" Prevalence="Often"/>
+      </Applicable_Platforms>
+      <Alternate_Terms>
+        <Alternate_Term><Term>XYZ</Term><Role>Acronym</Role><Role>Legacy</Role></Alternate_Term>
+      </Alternate_Terms>
+      <Potential_Mitigations>
+        <Mitigation Mitigation_ID="M1">
+          <Phase>Architecture and Design</Phase><Phase>Implementation</Phase>
+          <Description>Check <h:b>both</h:b> cases.</Description>
+          <Effectiveness>High</Effectiveness>
+        </Mitigation>
+      </Potential_Mitigations>
+      <Demonstrative_Examples>
+        <Demonstrative_Example Demonstrative_Example_ID="D1">
+          <Intro_Text>Start.</Intro_Text>
+          <Example_Code Language="Python" Nature="Good"><h:div>if a &lt; b:<h:br/>    check()</h:div></Example_Code>
+          <Body_Text>End.</Body_Text>
+        </Demonstrative_Example>
+      </Demonstrative_Examples>
+      <Observed_Examples>
+        <Observed_Example>
+          <Reference>Test report</Reference><Description>Observed.</Description>
+          <Link>https://example.org/report</Link>
+        </Observed_Example>
+      </Observed_Examples>
+      <References><Reference External_Reference_ID="1" Section="Part A"/></References>
+      <Mapping_Notes>
+        <Usage>Allowed-with-Review</Usage>
+        <Rationale>Read <h:b>carefully</h:b>.</Rationale><Comments>Consider context.</Comments>
+        <Reasons><Reason Type="Frequent Misuse"/><Reason Type="CWE Overlap"/></Reasons>
+        <Suggestions><Suggestion CWE_ID="2" Comment="Check this alternative."/></Suggestions>
+      </Mapping_Notes>
+    </Weakness>
+    <Weakness ID="2" Name="Second" Status="Usable" Abstraction="Base" Structure="Simple">
+      <Description>Minimal.</Description>
+      <Mapping_Notes>
+        <Usage>Allowed</Usage><Rationale>Specific.</Rationale><Comments>Check fit.</Comments>
+        <Reasons><Reason Type="Acceptable-Use"/></Reasons>
+      </Mapping_Notes>
+    </Weakness>
+    <Weakness ID="3" Name="Third" Status="Stable" Abstraction="Class" Structure="Simple">
+      <Description>General.</Description>
+      <Mapping_Notes>
+        <Usage>Discouraged</Usage><Rationale>Broad.</Rationale><Comments>Prefer a child.</Comments>
+        <Reasons><Reason Type="Abstraction"/></Reasons>
+      </Mapping_Notes>
+    </Weakness>
+  </Weaknesses>
+  <Groupings>
+    <Grouping ID="4" Name="Collection" Status="Stable">
+      <Summary>A collection.</Summary>
+      <Relationships><Has_Member CWE_ID="1" View_ID="5"/></Relationships>
+      <Mapping_Notes>
+        <Usage>Prohibited</Usage><Rationale>Collection.</Rationale><Comments>Use members.</Comments>
+        <Reasons><Reason Type="Grouping"/></Reasons>
+      </Mapping_Notes>
+    </Grouping>
+  </Groupings>
+  <Views>
+    <View ID="5" Name="Graph" Type="Graph" Status="Stable">
+      <Objective>Organize entries.</Objective>
+      <Members><Has_Member CWE_ID="4" View_ID="5"/></Members>
+      <Mapping_Notes>
+        <Usage>Prohibited</Usage><Rationale>Graph.</Rationale><Comments>Use members.</Comments>
+        <Reasons><Reason Type="View"/></Reasons>
+      </Mapping_Notes>
+    </View>
+    <View ID="6" Name="Second graph" Type="Graph" Status="Draft">
+      <Objective>Another perspective.</Objective>
+      <Mapping_Notes>
+        <Usage>Prohibited</Usage><Rationale>Graph.</Rationale><Comments>Use members.</Comments>
+        <Reasons><Reason Type="View"/></Reasons>
+      </Mapping_Notes>
+    </View>
+  </Views>
+  <External_References>
+    <External_Reference Reference_ID="1">
+      <Author>Example Author</Author><Title>First source</Title><URL>https://example.org/</URL>
+    </External_Reference>
+  </External_References>
+</Weakness_Catalog>
