@@ -66,6 +66,12 @@ class Case(Record):
             texts[f"{self.family_id}-b"] = self.paraphrase
         return texts
 
+    @property
+    def retrieval_inputs(self) -> dict[str, str]:
+        if not self.context:
+            return self.wordings
+        return {cid: f"{text}\n{self.context}" for cid, text in self.wordings.items()}
+
 
 class Review(Record):
     reviewer: Text
@@ -227,10 +233,11 @@ def find_overlaps(cases: list[Case], catalog: Catalog) -> dict[str, set[str]]:
     index: dict[tuple[str, ...], set[tuple[Split, str, str]]] = defaultdict(set)
     hits = {case.family_id: set[str]() for case in cases}
     for case in cases:
-        fields = case.wordings
+        inputs = list(case.wordings.items())
         if case.context:
-            fields[f"{case.family_id}-context"] = case.context
-        for case_id, text in fields.items():
+            inputs.append((f"{case.family_id}-context", case.context))
+            inputs.extend(case.retrieval_inputs.items())
+        for case_id, text in inputs:
             for sequence in _sequences(text):
                 matches = index[sequence]
                 for split, family_id, other_id in matches:

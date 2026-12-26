@@ -116,6 +116,26 @@ def test_overlap_sources_and_eight_word_boundary() -> None:
     }
 
 
+def test_overlap_across_wording_and_context_boundaries() -> None:
+    cases = [
+        Case(
+            family_id="060",
+            description="Different original wording",
+            paraphrase="First xyz a specific",
+            context="case context one two",
+        ),
+        Case(
+            family_id="061",
+            description="First xyz a specific case",
+            context="context one two",
+        ),
+    ]
+    assert find_overlaps(cases, CATALOG) == {
+        "060": {"061-a", "CWE-1:index:row"},
+        "061": {"060-b", "CWE-1:index:row"},
+    }
+
+
 @pytest.fixture
 def dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # Adapt only a disposable key to the miniature catalog's IDs and guidance.
@@ -607,14 +627,22 @@ def test_retrieval_comparison(
     assert metrics["controls"]["insufficient"]["spurious"] == 1
     assert metrics["controls"]["unrelated"]["empty"] == int(not failure)
     assert metrics["controls"]["meaningless"]["empty"] == 1
-    if not failure:
-        calls.clear()
-        monkeypatch.setenv("CWE_MCP_EMBEDDING_MAX_REQUESTS", "1")
-        partial = runner.invoke(cli.app, [*args, "--live"])
-        assert partial.exit_code == 1 and len(calls) == 1
-        scores = json.loads(partial.stdout)["results"]["semantic"]["at"]["20"]
-        assert scores["outcomes"]["missing"] == 5
+
+    # Stop before the second wording, or after its 503 but before its retry.
+    calls.clear()
+    limit = 2 if failure else 1
+    monkeypatch.setenv("CWE_MCP_EMBEDDING_RETRIES", "1")
+    monkeypatch.setenv("CWE_MCP_EMBEDDING_MAX_REQUESTS", str(limit))
+    partial = runner.invoke(cli.app, [*args, "--live"])
+    assert partial.exit_code == 1 and len(calls) == limit
+    results = json.loads(partial.stdout)["results"]
+    for method in ("semantic", "hybrid", "expanded"):
+        scores = results[method]["at"]["20"]
+        assert scores["outcomes"]["missing"] == 6 - limit
+        assert scores["outcomes"]["provider_failure"] == int(failure)
         assert scores["primary_recall"]["value"] == 0.25
+        second = results[method]["cases"]["001-b"]
+        assert (second["latency_ms"] is not None) == failure
 
 
 def test_expansion_counts_displaced_groups_even_when_net_coverage_ties(
