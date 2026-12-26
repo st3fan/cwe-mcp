@@ -6,6 +6,7 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -25,6 +26,8 @@ type Challenge = Literal[
     "single", "cause", "alternatives", "coexisting", "insufficient"
 ]
 type FamilyID = Annotated[str, Field(pattern=r"^[0-9]{3}$")]
+type Revision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+type ReviewStatus = Literal["unreviewed", "stale", "approved", "disputed"]
 _BATCH = Counter(single=4, cause=2, alternatives=1, coexisting=1, insufficient=2)
 
 
@@ -66,7 +69,7 @@ class Case(Record):
 class Review(Record):
     reviewer: Text
     decision: Literal["approved", "disputed"]
-    revision: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    revision: Revision
 
 
 class Answer(Record):
@@ -90,7 +93,9 @@ class Answer(Record):
             not self.primary
         ):
             raise ValueError("Inconsistent abstention")
-        if (len(self.primary) > 1) != (self.challenge == "alternatives"):
+        if self.challenge != "coexisting" and (len(self.primary) > 1) != (
+            self.challenge == "alternatives"
+        ):
             raise ValueError("Inconsistent alternatives")
         if bool(self.coexisting) != (self.challenge == "coexisting"):
             raise ValueError("Inconsistent coexisting weaknesses")
@@ -235,11 +240,25 @@ def find_overlaps(cases: list[Case], catalog: Catalog) -> dict[str, set[str]]:
     return hits
 
 
-def check_dataset(directory: Path, catalog: Catalog) -> dict[str, object]:
+@dataclass(frozen=True)
+class Assessment:
+    case: Case
+    key: Answer
+    revision: str
+    status: ReviewStatus
+    overlaps: list[str]
+
+    @property
+    def eligible(self) -> bool:
+        return self.status == "approved" and not self.overlaps
+
+
+def assess_dataset(
+    directory: Path, catalog: Catalog
+) -> tuple[Metadata, list[Assessment]]:
     metadata, families = load_dataset(directory)
     hits = find_overlaps([case for case, _ in families], catalog)
-    counts: dict[Split, dict[str, Counter[str]]] = {"development": {}, "held_out": {}}
-    results = {}
+    assessments = []
     for case, key in families:
         key.check_mappings(catalog)
         sources = sorted(hits[case.family_id])
@@ -252,26 +271,36 @@ def check_dataset(directory: Path, catalog: Catalog) -> dict[str, object]:
         revision = hashlib.sha256(
             json.dumps(content, sort_keys=True).encode()
         ).hexdigest()
+        status: ReviewStatus
         if key.review is None:
             status = "unreviewed"
         elif key.review.revision != revision:
             status = "stale"
         else:
             status = key.review.decision
-        eligible = status == "approved" and not sources
+        assessments.append(Assessment(case, key, revision, status, sources))
+    return metadata, assessments
+
+
+def check_dataset(directory: Path, catalog: Catalog) -> dict[str, object]:
+    metadata, assessments = assess_dataset(directory, catalog)
+    counts: dict[Split, dict[str, Counter[str]]] = {"development": {}, "held_out": {}}
+    results = {}
+    for assessment in assessments:
+        case = assessment.case
         results[case.family_id] = {
-            "revision": revision,
-            "status": status,
-            "overlaps": sources,
-            "eligible": eligible,
+            "revision": assessment.revision,
+            "status": assessment.status,
+            "overlaps": assessment.overlaps,
+            "eligible": assessment.eligible,
         }
-        for group in (key.challenge, "total"):
+        for group in (assessment.key.challenge, "total"):
             row = counts[case.split].setdefault(group, Counter())
             row["families"] += 1
             row["with_context"] += case.context is not None
             row["paraphrases"] += int(case.paraphrase is not None)
-            row[status] += 1
-            row["overlap"] += bool(sources)
-            row["eligible"] += eligible
-            row["excluded"] += not eligible
+            row[assessment.status] += 1
+            row["overlap"] += bool(assessment.overlaps)
+            row["eligible"] += assessment.eligible
+            row["excluded"] += not assessment.eligible
     return {"dataset": metadata.model_dump(), "counts": counts, "families": results}

@@ -11,11 +11,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .catalog_store import RELEASE, CatalogError, build_catalog, load_catalog
 from .evaluation import DatasetError, check_dataset
+from .scoring import Run, score_runs
 
 app = typer.Typer(add_completion=False)
 catalog = typer.Typer(help="Build and query the local CWE catalog.")
 app.add_typer(catalog, name="catalog")
-evaluation = typer.Typer(help="Check the evaluation dataset offline.")
+evaluation = typer.Typer(help="Check cases and score saved predictions offline.")
 app.add_typer(evaluation, name="eval")
 
 
@@ -110,3 +111,27 @@ def check(dataset: Path = Path("evaluations/v1")) -> None:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
     typer.echo(json.dumps(report, indent=2))
+
+
+@evaluation.command()
+def score(
+    run: Path,
+    compare: Path | None = None,
+    dataset: Path = Path("evaluations/v1"),
+) -> None:
+    """Score a saved JSON run, optionally pairing direct and grounded predictions."""
+    root = _catalog_root(RELEASE.version)
+    try:
+        report = score_runs(
+            dataset,
+            load_catalog(root / RELEASE.version),
+            Run.read(run),
+            Run.read(compare) if compare else None,
+        )
+    except (CatalogError, DatasetError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(json.dumps(report, indent=2))
+    if report["integrity_passed"] is False:
+        typer.echo("Invalid final grounded mapping.", err=True)
+        raise typer.Exit(1)

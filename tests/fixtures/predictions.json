@@ -1,0 +1,23 @@
+{
+  "direct": [
+    {"case_id":"001-a","repetition":1,"outcome":"answered","raw":{"ranked":[999,2]},"final":{"ranked":[2]}},
+    {"case_id":"001-a","repetition":2,"outcome":"answered","raw":{"ranked":[3,3,7,2]},"final":{"ranked":[3,3,7,2]}},
+    {"case_id":"001-b","repetition":1,"outcome":"answered","raw":{"ranked":[7,999,3,2]},"final":{"ranked":[7,999,3,2]}},
+    {"case_id":"001-b","repetition":2,"outcome":"abstained"},
+    {"case_id":"003-a","repetition":1,"outcome":"abstained"},
+    {"case_id":"003-a","repetition":2,"outcome":"validation_failure","raw":{"ranked":[999]}},
+    {"case_id":"007-a","repetition":1,"outcome":"answered","raw":{"ranked":[7,2]},"final":{"ranked":[7,2]}},
+    {"case_id":"007-a","repetition":2,"outcome":"answered","raw":{"ranked":[2,1],"coexisting":[1]},"final":{"ranked":[2,1],"coexisting":[1]}}
+  ],
+  "grounded": [
+    {"case_id":"007-a","repetition":2,"outcome":"answered","candidates":[7],"raw":{"ranked":[7]},"final":{"ranked":[7]}},
+    {"case_id":"007-a","repetition":1,"outcome":"validation_failure","candidates":[2,1],"raw":{"ranked":[999,3,1,7],"coexisting":[7]}},
+    {"case_id":"003-a","repetition":1,"outcome":"provider_failure","candidates":[]},
+    {"case_id":"003-a","repetition":2,"outcome":"abstained","candidates":[2]},
+    {"case_id":"002-a","repetition":1,"outcome":"answered","candidates":[2],"raw":{"ranked":[2]},"final":{"ranked":[2]}},
+    {"case_id":"002-a","repetition":2,"outcome":"retrieval_failure"},
+    {"case_id":"001-a","repetition":1,"outcome":"answered","candidates":[2],"raw":{"ranked":[2]},"final":{"ranked":[2]}},
+    {"case_id":"001-b","repetition":1,"outcome":"answered","candidates":[2],"raw":{"ranked":[2]},"final":{"ranked":[2]}},
+    {"case_id":"001-a","repetition":2,"outcome":"answered","candidates":[2],"raw":{"ranked":[2]},"final":{"ranked":[2]}}
+  ]
+}

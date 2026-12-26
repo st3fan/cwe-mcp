@@ -85,6 +85,85 @@ are `eligible` for the clean set. A match excludes the entire family on each
 side, even after approval. Count each excluded family once. Missing or malformed
 files and invalid mappings fail the check; zero eligible families is valid.
 
+## Score saved runs
+
+Use `cwe-mcp eval score RUN.json` with the same local catalog and dataset as
+`eval check`. Add `--compare OTHER.json` to pair one direct run with one
+grounded run in either order. Both commands accept `--dataset PATH`. They never
+send data to a provider. Only use evaluation data. Keep credentials, prompts,
+descriptions and user submissions out of these files and their metadata.
+
+Save one JSON object per run. This format example uses a placeholder digest;
+use the exact revision from `eval check` for each independently approved family.
+
+```json
+{
+  "format_version": 1,
+  "scoring_version": 1,
+  "dataset_version": "v1",
+  "catalog_version": "5.1",
+  "method": "direct",
+  "model": "fixture-model",
+  "settings": {"temperature": 0},
+  "prompt_version": "direct-v1",
+  "retrieval_version": null,
+  "split": "development",
+  "families": [{"family_id": "004", "revision": "<64 hexadecimal digits>"}],
+  "repetitions": 1,
+  "predictions": [
+    {"case_id": "004-a", "repetition": 1, "outcome": "abstained"}
+  ]
+}
+```
+
+Freeze `families` and `repetitions` (1–100) before collecting results. Each
+family includes every wording, with repetitions numbered from 1. The scorer
+checks the current review and revision, including the wording and context.
+It rejects duplicate or unknown slots. Predictions may arrive out of order.
+Pairs require the same family revisions, split, repetitions, model and exact
+reasoning settings (a flat JSON object of scalar values). Prompt versions may
+differ. Use a retrieval version and pre-reasoning `candidates` array for
+`grounded` runs only. Omit candidates when retrieval itself failed.
+
+For `answered`, record both `raw` proposals and `final` returned recommendations.
+Each has the form `{"ranked":[12,34,56],"coexisting":[56]}`. Rank all IDs
+together, primary first. The optional `coexisting` subset marks independent
+secondary weaknesses; other secondary IDs are alternatives. Preserve the
+original order and invalid IDs. Record rejected proposals under `raw` with
+`validation_failure` and no `final`. Use `abstained`, `provider_failure` or
+`retrieval_failure` without recommendations. See the [synthetic prediction
+fixtures](../tests/fixtures/predictions.json) for examples, not benchmark results.
+
+### Reading the report
+
+`clean` and `overlap` never share a denominator. Each reports planned slots and
+outcomes, including `missing`. Quality rates average observations within a
+family, then average families equally. Each metric lists contributing families,
+observations and planned observations. `null` means unavailable. Missing records
+and failures count as misses, never abstentions. Direct quality uses raw ranks
+so filtering cannot promote a lower answer. Grounded quality uses final ranks.
+
+| Metric | Rule |
+| --- | --- |
+| Top-1 and MRR | On answerable slots, accept any primary. Use the reciprocal of its first rank, zero if absent. |
+| Recall at 3 and 5 | Fraction of required groups found among the first 3 or 5 distinct IDs. Primaries form one group; each independent weakness adds one. |
+| Candidate recall | Same coverage across all grounded candidates before reasoning. An absent list on a missing slot or retrieval failure gives zero. |
+| Coexisting recall | Fraction of required independent IDs explicitly marked coexisting, only where required. |
+| Too broad or too specific | First choice appears in the respective reviewed list, over answerable slots. |
+| Appropriate or unnecessary abstention | Explicit abstentions over insufficient-evidence or answerable slots respectively. |
+| Repeat and paraphrase agreement | Compare primary ID or explicit abstention for every pair of repetitions per wording, and across wordings at the same repetition. Pairs with failures or missing records count only toward planned coverage. |
+| Grounded wins, losses and ties | Compare top-1 correctness or expected abstention in each planned slot. Equal outcomes tie, including two misses. Report slot counts and family-weighted rates. |
+
+Mapping validity uses individual ID occurrences across all roles, separately for
+raw and final. Divide invalid IDs by IDs present, counting each invalid ID once:
+missing from the catalog, excluded by policy, then outside the grounded candidate
+set, in that order. A valid but incorrect choice is a quality error. The scorer
+cannot assess a model's reasoning about conditional mapping notes.
+
+Any invalid final grounded ID makes `integrity_passed` false. The command prints
+the diagnostic report and exits nonzero. Without final grounded IDs this field
+is `null`. Malformed or incompatible runs fail without a score report.
+
 ## Redistribution
 
 [Dataset metadata](v1/dataset.json) applies to every row. The original synthetic
