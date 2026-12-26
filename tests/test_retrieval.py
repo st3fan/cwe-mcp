@@ -71,7 +71,9 @@ def test_offline_search(keyword: Path) -> None:
         )
 
 
-@pytest.mark.parametrize("change", ["rows", "preparation", "offsets", "missing"])
+@pytest.mark.parametrize(
+    "change", ["rows", "preparation", "offsets", "remapped", "missing"]
+)
 def test_rejects_corrupt_index_without_rebuilding(keyword: Path, change: str) -> None:
     path = keyword / "manifest.json"
     manifest = json.loads(path.read_bytes())
@@ -81,6 +83,15 @@ def test_rejects_corrupt_index_without_rebuilding(keyword: Path, change: str) ->
         del manifest["preparation"]
     elif change == "offsets":
         (keyword / "bm25.json").write_text("{}")
+    elif change == "remapped":
+        postings = keyword / "bm25.json"
+        data = json.loads(postings.read_bytes())
+        offset = data["offsets"][data["vocabulary"].index("specific")]
+        data["indices"][offset] = 1  # Only the first document contains this word.
+        postings.write_text(json.dumps(data))
+        manifest["checksums"][postings.name] = hashlib.sha256(
+            postings.read_bytes()
+        ).hexdigest()
     else:
         (keyword / "bm25.json").unlink()
     path.write_text(json.dumps(manifest))
@@ -184,6 +195,8 @@ def test_matrix_verification(
     [
         "missing",
         "duplicate",
+        "string_index",
+        "boolean_component",
         "dimensions",
         "zero",
         "model",
@@ -225,6 +238,10 @@ def test_failed_build(
             }
             for i in range(5 if failure == "missing" else 6)
         ]
+        if failure == "string_index":
+            rows[0]["index"] = "0"
+        if failure == "boolean_component":
+            rows[0]["embedding"] = [True] * 1536
         return httpx2.Response(
             200,
             json={

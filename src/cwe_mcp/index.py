@@ -153,17 +153,24 @@ class Postings(BaseModel):
             weights=matrix["data"].tolist(),
         )
 
-    def restore(self, manifest: Manifest) -> bm25s.BM25:
+    def restore(self, manifest: Manifest, corpus: Corpus) -> bm25s.BM25:
+        # Check membership against the verified text independently of the file hash.
+        documents: dict[str, list[int]] = {}
+        for row, text in enumerate(corpus.texts.values()):
+            for word in set(tokens(text)):
+                documents.setdefault(word, []).append(row)
         if (
             not self.vocabulary
-            or self.vocabulary != sorted(set(self.vocabulary))
+            or self.vocabulary != sorted(documents)
             or len(self.offsets) != len(self.vocabulary) + 1
             or self.offsets[0] != 0
             or self.offsets[-1] != len(self.indices)
             or len(self.indices) != len(self.weights)
-            or any(i >= manifest.documents for i in self.indices)
             or any(not 0 < w <= np.finfo(np.float32).max for w in self.weights)
-            or any(a >= b for a, b in zip(self.offsets, self.offsets[1:], strict=False))
+            or any(
+                self.indices[self.offsets[i] : self.offsets[i + 1]] != documents[word]
+                for i, word in enumerate(self.vocabulary)
+            )
         ):
             raise SearchError("Invalid BM25 postings.")
         model = bm25s.BM25(
@@ -213,7 +220,9 @@ class Collection:
             } or manifest != Manifest.create(corpus, payloads, vectors):
                 raise SearchError("Incompatible or corrupt search collection.")
             postings = Postings.model_validate_json(payloads["bm25.json"])
-            return cls(corpus.catalog, manifest, postings.restore(manifest), vectors)
+            return cls(
+                corpus.catalog, manifest, postings.restore(manifest, corpus), vectors
+            )
         except ValueError as exc:
             raise SearchError("Invalid search collection.") from exc
 

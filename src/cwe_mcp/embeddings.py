@@ -14,6 +14,7 @@ import httpx2
 import numpy as np
 from numpy.typing import NDArray
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI, OpenAIError
+from openai.types import CreateEmbeddingResponse
 from pydantic import Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -97,21 +98,23 @@ class Session:
             self.estimated_usd += reserve
             try:
                 async with asyncio.timeout(settings.timeout_seconds):
-                    response = await self.client.embeddings.create(
+                    raw = await self.client.embeddings.with_raw_response.create(
                         input=list(inputs),
                         model=settings.model,
                         dimensions=settings.dimensions,
                         encoding_format="float",
                     )
+                # The SDK's default parser coerces strings and booleans to numbers.
+                response = CreateEmbeddingResponse.model_validate_json(
+                    raw.content, strict=True
+                )
                 if response.model != settings.model or len(response.data) != len(
                     inputs
                 ):
                     raise ValueError
                 rows = sorted(response.data, key=lambda item: item.index)
                 if any(
-                    type(item.index) is not int
-                    or item.index != i
-                    or len(item.embedding) != settings.dimensions
+                    item.index != i or len(item.embedding) != settings.dimensions
                     for i, item in enumerate(rows)
                 ):
                     raise ValueError
@@ -119,12 +122,14 @@ class Session:
                     matrix = np.asarray(
                         [item.embedding for item in rows], dtype=np.float32
                     )
-                    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+                    norms = np.linalg.norm(
+                        matrix.astype(np.float64), axis=1, keepdims=True
+                    )
                     if not np.isfinite(norms).all() or not (norms > 0).all():
                         raise ValueError
                     matrix /= norms
                 used = response.usage.prompt_tokens
-                if type(used) is not int or not 0 < used <= allowance:
+                if not 0 < used <= allowance:
                     raise ValueError
                 self.tokens += used
                 self.estimated_usd -= reserve - (settings.cost(used) or Decimal(0))
@@ -177,7 +182,6 @@ async def session(settings: Settings) -> AsyncIterator[Session]:
                 http_client=http,
                 timeout=settings.timeout_seconds,
                 max_retries=0,
-                _strict_response_validation=True,
             )
             yield Session(settings, client)
     except TimeoutError:
