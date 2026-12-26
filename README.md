@@ -5,7 +5,7 @@ reported vulnerabilities using MITRE's Common Weakness Enumeration (CWE).
 
 **Current status:** the CLI can build and search a local copy of CWE 5.1,
 classify reports with OpenAI and compare direct and catalog-grounded predictions
-on reviewed cases. The MCP server is not available yet.
+on reviewed cases. MCP clients can look up catalog records over stdio.
 
 ## Install from source
 
@@ -53,6 +53,20 @@ Only `catalog build` contacts MITRE. Lookup never downloads or repairs files,
 follows references or sends IDs to a service. Live embedding and classification
 commands contact OpenAI. Invalid IDs, unsupported versions and missing or corrupt
 files produce a nonzero exit status and a diagnostic on stderr.
+
+## Run the MCP server
+
+After building the catalog, configure a local MCP client to launch the installed
+`cwe-mcp` executable with the argument `serve`. Use the absolute path to
+`.venv/bin/cwe-mcp` for a source installation. Pass environment variables
+through the client, including `CWE_MCP_CATALOG_DIR` if using a custom location.
+The process runs as the launching user. `CWE_MCP_TRANSPORT` defaults to `stdio`.
+It listens on no port and reserves stdout for protocol messages. Each UTF-8
+message must fit in 64 KiB including the newline. Oversize input closes stdio.
+
+Call `get_cwe` with `{"identifier":"CWE-79"}` to return the same structured
+record as `catalog get`. The server verifies the catalog once at startup and
+never downloads data or sends lookups to a provider. Restart to load changes.
 
 ## Catalog integrity and layout
 
