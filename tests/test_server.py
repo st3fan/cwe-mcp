@@ -37,13 +37,21 @@ def environment(tmp_path: Path) -> dict[str, str]:
         "CWE_MCP_EMBEDDING_PRICING_DATE": "2026-12-26",
         "CWE_MCP_EMBEDDING_USD_PER_MILLION": "1",
         "CWE_MCP_EMBEDDING_MAX_USD": "0.01",
+        "CWE_MCP_REASONING_MODEL": "gpt-5.4",
+        "CWE_MCP_REASONING_PRICING_DATE": "2026-12-26",
+        "CWE_MCP_REASONING_INPUT_USD_PER_MILLION": "1",
+        "CWE_MCP_REASONING_OUTPUT_USD_PER_MILLION": "3",
+        "CWE_MCP_REASONING_MAX_USD": "0.05",
     }
 
 
 async def check_lookup(client: Client) -> None:
     tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    assert set(tools) == {"get_cwe", "search_cwe"}
+    assert set(tools) == {"get_cwe", "search_cwe", "classify_vulnerability"}
     assert tools["get_cwe"].input_schema["required"] == ["identifier"]
+    schema = tools["classify_vulnerability"].input_schema
+    assert set(schema["required"]) == {"description", "live"}
+    assert schema["properties"]["live"]["const"] is True
     assert all(tool.output_schema for tool in tools.values())
     expected = CATALOG.lookup(1)
     assert expected
@@ -98,14 +106,28 @@ async def check_search(client: Client, root: Path) -> None:
     )
     assert failed.is_error and "provider_failure" in failed.model_dump_json()
     assert "private" not in failed.model_dump_json()
-    task = asyncio.create_task(
-        client.call_tool("search_cwe", {"query": "private wait", "mode": "semantic"})
+    await check_cancellation(
+        client, root, "search_cwe", {"query": "private wait", "mode": "semantic"}
     )
+    assert not (
+        await client.call_tool("search_cwe", {"query": "recovered", "mode": "hybrid"})
+    ).is_error
+    assert calls.read_text().splitlines() == ["embedding"] * 5
+
+
+async def check_cancellation(
+    client: Client, root: Path, tool: str, arguments: dict[str, object]
+) -> None:
+    task = asyncio.create_task(client.call_tool(tool, arguments))
     async with asyncio.timeout(5):
         while not (root / "started").exists():
             await asyncio.sleep(0.02)
         denied = await client.call_tool(
             "search_cwe", {"query": "blocked", "mode": "hybrid"}
+        )
+        assert denied.is_error and "busy" in denied.model_dump_json()
+        denied = await client.call_tool(
+            "classify_vulnerability", {"description": "blocked", "live": True}
         )
         assert denied.is_error and "busy" in denied.model_dump_json()
         assert not (await client.call_tool("get_cwe", {"identifier": "2"})).is_error
@@ -114,10 +136,76 @@ async def check_search(client: Client, root: Path) -> None:
             await task
         while not (root / "cancelled").exists():
             await asyncio.sleep(0.02)
-    assert not (
-        await client.call_tool("search_cwe", {"query": "recovered", "mode": "hybrid"})
-    ).is_error
-    assert calls.read_text().splitlines() == ["embedding"] * 5
+    (root / "started").unlink()
+    (root / "cancelled").unlink()
+
+
+async def check_classification(client: Client, root: Path) -> None:
+    tool = "classify_vulnerability"
+    calls = root / "calls"
+    before = calls.read_bytes()
+    invalid: list[dict[str, object]] = [
+        {},
+        {"live": False},
+        {"live": 1},
+        {"live": "true"},
+        {"live": True, "model": "private"},
+        {"live": True, "context": " "},
+        {"live": True, "context": "é" * 2045},
+    ]
+    for args in invalid:
+        failed = await client.call_tool(tool, {"description": "private", **args})
+        assert failed.is_error and "private" not in failed.model_dump_json()
+        assert calls.read_bytes() == before, args
+    empty = await client.call_tool(tool, {"description": "CWE-4", "live": True})
+    assert empty.structured_content == {
+        "catalog_version": "5.1",
+        "outcome": "no_candidates",
+    }
+    assert calls.read_bytes() == before
+    for description, code in [
+        ("private failure", "retrieval_failure"),
+        ("private reasoning failure", "provider_failure"),
+        ("private invalid", "invalid_output"),
+        ("private over budget", "limit_reached"),
+    ]:
+        failed = await client.call_tool(
+            tool,
+            {
+                "description": description,
+                "live": True,
+                "context": None if code == "retrieval_failure" else "XYZ",
+            },
+        )
+        assert failed.is_error and code in failed.model_dump_json()
+        assert "private" not in failed.model_dump_json()
+    for description in ("private wait", "private reasoning wait"):
+        await check_cancellation(
+            client, root, tool, {"description": description, "live": True}
+        )
+    unclear = await client.call_tool(
+        tool, {"description": "private unclear", "live": True}
+    )
+    assert unclear.structured_content == {
+        "outcome": "abstained",
+        "catalog_version": "5.1",
+        "missing_evidence": "Which check failed?",
+    }
+    answer = await client.call_tool(
+        tool, {"description": "private report", "context": "XYZ", "live": True}
+    )
+    data = answer.structured_content
+    assert data and data["outcome"] == "answered" and data["catalog_version"] == "5.1"
+    assert [(item["id"], item["role"]) for item in data["ranked"]] == [
+        (2, "primary"),
+        (1, "alternative"),
+    ]
+    for item in data["ranked"]:
+        lookup = CATALOG.lookup(item["id"])
+        assert (
+            lookup and item["url"] == lookup.url and item["name"] == lookup.record.name
+        )
+    assert data["ranked"][1]["review_justification"]
 
 
 def test_stdio(
@@ -135,22 +223,26 @@ def test_stdio(
         async with Client(params, read_timeout_seconds=15) as client:
             await check_lookup(client)
             await check_search(client, tmp_path)
+            await check_classification(client, tmp_path)
 
     asyncio.run(exercise())
-    assert "private-text" not in capfd.readouterr().err
+    assert "private" not in capfd.readouterr().err
 
 
 def test_stdio_rejects_oversize_and_corruption(
     tmp_path: Path, environment: dict[str, str]
 ) -> None:
-    for error in ("message size", "collection", "catalog"):
+    for error in ("limit_reached", "message size", "collection", "catalog"):
+        settings = environment.copy()
+        if error == "limit_reached":
+            settings["CWE_MCP_REASONING_MAX_USD"] = "0.001"
         if error == "collection":
             (tmp_path / "hybrid/vectors.f32").unlink()
         if error == "catalog":
             (tmp_path / "5.1/entries.jsonl").write_text("private-text")
         result = subprocess.run(
             [CLI, "serve"],
-            env=environment,
+            env=settings,
             check=False,
             input="private-text" * 6000,
             capture_output=True,
@@ -220,6 +312,7 @@ def test_http(endpoint: str, tmp_path: Path) -> None:
         async with Client(endpoint + "/mcp", auth=BearerAuth(TOKEN)) as client:
             await check_lookup(client)
             await check_search(client, tmp_path)
+            await check_classification(client, tmp_path)
         async with Client(
             endpoint + "/mcp", auth=BearerAuth(TOKEN), mode="legacy"
         ) as client:

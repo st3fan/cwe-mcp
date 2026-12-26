@@ -124,6 +124,7 @@ def serve() -> None:
         OTEL_SDK_DISABLED="true",
     )
     logging.disable(logging.CRITICAL)
+    from .classification import ClassificationError
     from .index import Collection, Corpus, SearchError
 
     try:
@@ -140,6 +141,11 @@ def serve() -> None:
             asyncio.run(run_stdio(server))
     except CatalogError:
         typer.echo("Cannot verify the local CWE catalog.", err=True)
+        raise typer.Exit(1) from None
+    except ClassificationError as exc:
+        typer.echo(
+            f"{exc.code}: check embedding and reasoning settings and budgets.", err=True
+        )
         raise typer.Exit(1) from None
     except SearchError as exc:
         typer.echo(str(exc), err=True)

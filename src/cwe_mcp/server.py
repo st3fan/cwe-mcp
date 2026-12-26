@@ -2,6 +2,8 @@
 
 import asyncio
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 import anyio
@@ -11,11 +13,13 @@ from fastmcp.exceptions import NotFoundError, ToolError, ValidationError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 from mcp.server.stdio import stdio_server
-from pydantic import Field
+from pydantic import Field, TypeAdapter
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from . import embeddings
 from .catalog import CatalogLookup, parse_identifier
+from .classification import ClassificationError, Report, Result
+from .classifier import Classifier
 from .index import Collection, SearchError
 from .search import MAX_QUERY_BYTES, Query, Results, search
 
@@ -26,7 +30,14 @@ class Limits(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CWE_MCP_", hide_input_in_errors=True)
 
     tool_concurrency: int = Field(default=8, ge=1, le=128)
-    reasoning_concurrency: int = Field(default=1, ge=1, le=16)
+
+
+@asynccontextmanager
+async def admit(slots: asyncio.Semaphore) -> AsyncIterator[None]:
+    if slots.locked():
+        raise ToolError("busy: retry later.")
+    async with slots:
+        yield
 
 
 class ToolBoundary(Middleware):
@@ -38,10 +49,8 @@ class ToolBoundary(Middleware):
         context: MiddlewareContext[mt.CallToolRequestParams],
         call_next: CallNext[mt.CallToolRequestParams, ToolResult],
     ) -> ToolResult:
-        if self.slots.locked():
-            raise ToolError("busy: retry later.")
         try:
-            async with self.slots:
+            async with admit(self.slots):
                 return await call_next(context)
         except NotFoundError:
             raise ToolError("Unknown tool. List tools for supported names.") from None
@@ -51,16 +60,18 @@ class ToolBoundary(Middleware):
 
 def tools(collection: Collection) -> FastMCP:
     catalog = collection.catalog
-    embedding = embeddings.Settings.read()
+    classifier = Classifier(collection)
+    embedding = classifier.embedding
     embedding.require_live()
     reserve = embedding.cost(MAX_QUERY_BYTES)
     if reserve is None or not embedding.max_usd or reserve > embedding.max_usd:
         raise SearchError("Embedding budget must cover one 4096-byte query.")
-    limits = Limits()
-    paid = asyncio.Semaphore(limits.reasoning_concurrency)
+    if classifier.settings.reserve > classifier.settings.max_usd:
+        raise ClassificationError("limit_reached")
+    paid = asyncio.Semaphore(classifier.settings.concurrency)
     server = FastMCP(
         "cwe-mcp",
-        middleware=[ToolBoundary(limits.tool_concurrency)],
+        middleware=[ToolBoundary(Limits().tool_concurrency)],
         strict_input_validation=True,
         mask_error_details=True,
     )
@@ -87,9 +98,7 @@ def tools(collection: Collection) -> FastMCP:
         try:
             if mode == "keyword" or not Query.parse(query).needs_vector:
                 return await search(collection, query, limit, mode)
-            if paid.locked():
-                raise ToolError("busy: retry later.")
-            async with paid:
+            async with admit(paid):
                 return await search(collection, query, limit, mode)
         except embeddings.EmbeddingLimit:
             raise ToolError("limit_reached: check embedding limits.") from None
@@ -97,6 +106,39 @@ def tools(collection: Collection) -> FastMCP:
             raise ToolError("provider_failure: embedding failed.") from None
         except SearchError as exc:
             raise ToolError(str(exc)) from None
+
+    # Keep the union of object results at the root, as in the CLI.
+    @server.tool(output_schema={"type": "object", **TypeAdapter(Result).json_schema()})
+    async def classify_vulnerability(
+        description: str,
+        # Pydantic accepts 1 for Literal[True], even in strict mode.
+        live: Annotated[bool, Field(strict=True, json_schema_extra={"const": True})],
+        context: str | None = None,
+    ) -> Result:
+        """Map a reported vulnerability to ranked CWEs or return abstained or no_candidates. Set live to true only with permission to send the report and catalog evidence to OpenAI for paid embedding and reasoning. Use at most 4096 UTF-8 bytes including the newline before optional context."""
+        if live is not True:
+            raise ToolError(
+                "Classification requires live: true to allow paid OpenAI calls."
+            )
+        try:
+            report = Report(description=description, context=context)
+        except ValueError:
+            raise ToolError(
+                "Expected nonblank report fields without NUL, at most 4096 UTF-8 bytes combined."
+            ) from None
+        try:
+            async with admit(paid):
+                return await classifier.classify(report)
+        except ClassificationError as exc:
+            messages = {
+                "busy": "retry later.",
+                "configuration_error": "check server settings.",
+                "limit_reached": "check request, time, token and cost limits.",
+                "retrieval_failure": "could not retrieve candidates.",
+                "provider_failure": "reasoning request failed.",
+                "invalid_output": "the model response failed validation.",
+            }
+            raise ToolError(f"{exc.code}: {messages[exc.code]}") from None
 
     return server
 

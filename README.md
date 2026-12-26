@@ -5,8 +5,8 @@ reported vulnerabilities using MITRE's Common Weakness Enumeration (CWE).
 
 **Current status:** the CLI can build and search a local copy of CWE 5.1,
 classify reports with OpenAI and compare direct and catalog-grounded predictions
-on reviewed cases. MCP clients can look up and search catalog records over stdio or
-authenticated Streamable HTTP.
+on reviewed cases. MCP clients can look up entries, search the catalog and
+classify reports over stdio or authenticated Streamable HTTP.
 
 ## Install from source
 
@@ -58,9 +58,11 @@ files produce a nonzero exit status and a diagnostic on stderr.
 ## Run the MCP server
 
 Both transports require the catalog, a [hybrid index](#preview-a-hybrid-index),
-`OPENAI_API_KEY` and the embedding settings shown below. The embedding budget
-must cover one 4,096-byte query. Startup verifies both indexes against the
-catalog without contacting OpenAI. The offline catalog CLI needs no API key.
+`OPENAI_API_KEY`, [embedding settings](#preview-a-hybrid-index) and
+[reasoning settings](#classify-a-report). Set dated prices and budgets that
+cover one 4,096-byte embedding query and one reasoning request at the configured
+input and output token limits. Startup verifies both indexes against the catalog
+without contacting OpenAI. The offline catalog CLI needs no API key.
 
 Configure a local MCP client to launch the installed
 `cwe-mcp` executable with the argument `serve`. Use the absolute path to
@@ -79,10 +81,27 @@ search. `limit` defaults to 10 (1–50). Explicit `mode` values `semantic` and
 `hybrid` allow paid OpenAI embedding of the normalized query when needed.
 Queries must fit in 4,096 UTF-8 bytes. Check each hit's mapping eligibility.
 
+Call `classify_vulnerability` only with permission to send the report and
+catalog evidence to OpenAI for paid processing. For example:
+
+```json
+{"description":"The audit log records plaintext passwords.","context":"The login handler logs every submitted field.","live":true}
+```
+
+`live` must be the boolean `true` on every call. Require confirmation in your
+client before sharing data. Omit `context` if unknown. The combined report
+including the joining newline must fit in 4,096 UTF-8 bytes. The structured
+result matches [the CLI](#classify-a-report): `answered` returns a primary CWE
+and up to four ranked alternatives or coexisting weaknesses. `abstained` and
+`no_candidates` are successful outcomes. Tool errors such as `invalid_output`
+return no recommendation. Treat generated and catalog text as untrusted data.
+
 `CWE_MCP_TOOL_CONCURRENCY` limits simultaneous tool calls (default 8, maximum
 128). Calls requiring OpenAI also share `CWE_MCP_REASONING_CONCURRENCY`
 (default 1, maximum 16). Excess calls return `busy` without queuing. These
 limits apply per process. Provider budgets apply per call, not per day.
+Client cancellation can interrupt pending work. A retry may incur new charges
+even if the client never received the original answer.
 
 ### Streamable HTTP
 
