@@ -3,8 +3,8 @@
 `cwe-mcp` aims to help security engineers and automated review tools classify
 reported vulnerabilities using MITRE's Common Weakness Enumeration (CWE).
 
-**Current status:** the CLI displays help and the installed package version.
-Catalog lookup, classification and the MCP server are not available yet.
+**Current status:** the CLI can build and query a local copy of CWE 5.1.
+Search, classification and the MCP server are not available yet.
 
 ## Install from source
 
@@ -20,12 +20,62 @@ uv run cwe-mcp --help
 uv run cwe-mcp --version
 ```
 
-## Configuration and privacy
+## Build once, then look up entries offline
 
-The CLI needs no credentials or settings. Help and version run locally and send
-no data to OpenAI or other services. Installation downloads Python and packages
-as needed. Runtime configuration will use environment variables only, with no
-application configuration file.
+Download and verify the [MITRE CWE 5.1 release](https://cwe.mitre.org/data/xml/cwec_v5.1.xml.zip):
+
+```sh
+uv run cwe-mcp catalog build --version 5.1
+```
+
+The command prints the verified manifest as JSON. The default catalog root is
+`~/.local/share/cwe-mcp/catalog`. To use another location, set
+`CWE_MCP_CATALOG_DIR` to an absolute directory path for both commands. The CLI
+does not read `.env` or application configuration files. No credentials are required.
+
+After installation, use either form of the identifier. `get` defaults to 5.1:
+
+```sh
+uv run --offline cwe-mcp catalog get CWE-79
+uv run --offline cwe-mcp catalog get 1023 --version 5.1
+```
+
+The JSON result includes the release `version`, MITRE `url`, `record` and its
+`external_references`. Check `record.kind`, `record.status` and `record.mapping`
+for the entry type, lifecycle and MITRE's usage, reasons and guidance.
+`eligibility` is `eligible`, `review_required` or `excluded`. For example,
+CWE-1023 requires review of the mapping notes. Discouraged, prohibited,
+deprecated and obsolete entries, groupings and views remain available for
+lookup but are excluded from recommendations.
+
+Only `catalog build` contacts MITRE. Lookup never downloads or repairs files,
+follows references or sends IDs to a service. No command calls OpenAI. Invalid
+IDs, unsupported versions and missing or corrupt files produce a nonzero exit
+status and a diagnostic on stderr.
+
+## Catalog integrity and layout
+
+The build checks the ZIP against the [project's SHA-256 pin](src/cwe_mcp/catalog_store.py)
+before reading its single XML member. It limits the download to 8 MiB and XML
+to 32 MiB. It checks the release, schema, records and links without fetching
+schemas or performing full XSD validation. The pin identifies the reviewed
+download; it is not a MITRE signature. A new version or digest requires review
+and a full import check. Do not use `latest` or supply a URL.
+
+The build stages and verifies four files before publishing the `5.1/` directory:
+
+- `entries.jsonl`: UTF-8 records in numeric CWE ID order, with markup converted to plain text.
+- `references.jsonl`: cited sources in external reference ID order, separate from CWE IDs.
+- `CWE-TERMS.txt`: MITRE's copyright and license. Keep it with every copy.
+- `manifest.json`: format version 1, source URL, release version and date, ZIP SHA-256,
+  record counts by type and SHA-256 checksums for the other three files.
+
+Each lookup verifies the local files, counts and links. Keep the directory
+under trusted control: local checksums detect corruption, not replacement of
+both the data and its manifest. A repeat build reuses identical files and never
+overwrites a different release directory. If a build fails, keep the old data,
+build into a fresh root and verify lookup there before switching over.
+Keep downloaded and generated files out of Git.
 
 ## Contributor checks
 
@@ -52,4 +102,5 @@ uvx --isolated --python 3.15 --from dist/*.whl cwe-mcp --version
 
 The project code uses the [Apache License 2.0](LICENSE). Third-party software
 retains its own licenses. MITRE's [CWE Terms of Use](https://cwe.mitre.org/about/termsofuse.html)
-apply separately to CWE content. This package does not yet include the catalog.
+apply separately to CWE content. The Python package includes the
+[MITRE notice](src/cwe_mcp/CWE-TERMS.txt), not the catalog itself.

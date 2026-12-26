@@ -13,6 +13,7 @@ from .catalog import (
     Weakness,
 )
 
+MAX_XML_BYTES = 32 * 1024 * 1024
 _CWE = "{http://cwe.mitre.org/cwe-8}"
 _XHTML = "{http://www.w3.org/1999/xhtml}"
 _BLOCKS = {_XHTML + tag for tag in ("p", "div", "li", "tr", "td", "th", "caption")}
@@ -218,7 +219,7 @@ def _entry(node: ET.Element) -> CatalogEntry:
 
 def parse_catalog(xml: bytes) -> Catalog:
     """Parse a complete XML release without fetching schemas or following links."""
-    if len(xml) > 32 * 1024 * 1024:
+    if len(xml) > MAX_XML_BYTES:
         raise ValueError("Catalog XML exceeds 32 MiB")
     try:
         root = ET.fromstring(xml, parser=ET.XMLParser(target=_CatalogTree()))

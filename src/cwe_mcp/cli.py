@@ -1,20 +1,96 @@
+import asyncio
+import re
 from importlib.metadata import version
+from pathlib import Path
 from typing import Annotated
 
 import typer
+from pydantic import Field, ValidationError, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .catalog_store import RELEASE, CatalogError, build_catalog, load_catalog
 
 app = typer.Typer(add_completion=False)
+catalog = typer.Typer(help="Build and query the local CWE catalog.")
+app.add_typer(catalog, name="catalog")
 
 
-@app.command()
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="CWE_MCP_")
+
+    catalog_dir: Path = Field(
+        default_factory=lambda: Path.home() / ".local/share/cwe-mcp/catalog"
+    )
+
+    @field_validator("catalog_dir")
+    @classmethod
+    def absolute_directory(cls, path: Path) -> Path:
+        if not path.is_absolute() or (path.exists() and not path.is_dir()):
+            raise ValueError("Expected an absolute directory path")
+        return path
+
+
+def _catalog_root(version: str) -> Path:
+    if version != RELEASE.version:
+        raise typer.BadParameter(
+            f"Supported CWE version: {RELEASE.version}", param_hint="--version"
+        )
+    try:
+        return Settings().catalog_dir
+    except (ValidationError, RuntimeError) as exc:
+        typer.echo("Set CWE_MCP_CATALOG_DIR to an absolute directory path.", err=True)
+        raise typer.Exit(1) from exc
+
+
+@app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,
     show_version: Annotated[
         bool, typer.Option("--version", help="Show the installed version and exit.")
     ] = False,
 ) -> None:
-    """Show information about cwe-mcp."""
+    """Work with the Common Weakness Enumeration (CWE)."""
     if show_version:
         typer.echo(f"cwe-mcp {version('cwe-mcp')}")
-    else:
+        raise typer.Exit()
+    if ctx.invoked_subcommand is None:
         typer.echo(ctx.get_help())
+
+
+@catalog.command()
+def build(
+    version: Annotated[str, typer.Option("--version", help="CWE release to download.")],
+) -> None:
+    """Download, verify and install a pinned MITRE release."""
+    root = _catalog_root(version)
+    try:
+        manifest = asyncio.run(build_catalog(root))
+    except CatalogError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(manifest.model_dump_json(indent=2))
+
+
+@catalog.command()
+def get(
+    identifier: Annotated[
+        str, typer.Argument(help="CWE identifier, e.g. CWE-79 or 79.")
+    ],
+    version: Annotated[
+        str, typer.Option("--version", help="Local CWE release.")
+    ] = RELEASE.version,
+) -> None:
+    """Look up a CWE entry offline and print JSON."""
+    root = _catalog_root(version)
+    match = re.fullmatch(r"(?:CWE-)?([1-9][0-9]{0,9})", identifier, re.IGNORECASE)
+    if not match:
+        raise typer.BadParameter("Expected a CWE identifier such as CWE-79 or 79.")
+    try:
+        result = load_catalog(root / version).lookup(int(match[1]))
+    except CatalogError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    if result is None:
+        typer.echo(f"Unknown CWE identifier in release {version}.", err=True)
+        raise typer.Exit(1)
+    typer.echo(result.model_dump_json(indent=2))
