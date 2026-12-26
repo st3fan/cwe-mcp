@@ -72,8 +72,9 @@ The key uses numeric CWE IDs. Any `primary` member is acceptable; every
 `review_required` status with case-specific justification in `mapping_notes`
 keyed by its decimal ID. Check that justification against MITRE's actual guidance.
 
-The checker compares each wording and context across splits and against weakness
-descriptions, extended descriptions, observed examples and demonstrative examples.
+The checker compares each wording and its context both separately and joined
+as a retrieval query. It checks across splits and against weakness descriptions,
+extended descriptions, observed examples and demonstrative examples.
 It normalizes Unicode and case, ignores punctuation, and flags identical fields
 or eight consecutive matching words. Sources identify the other input or the
 catalog entry, field and one-based example number. `index:N` identifies the
@@ -111,6 +112,9 @@ prefixes. `latency_ms` includes the shared embedding time for each method
 that needs it. `standalone_estimated_usd` estimates each method alone. Count
 `shared_embedding` once for the run, including reservations for unknown usage.
 Case diagnostics show candidate IDs, ranks, sources and traversal paths.
+If a limit interrupts an embedding request or prevents its retry, the three
+methods sharing that request report `provider_failure` with elapsed time.
+Slots the run never attempted remain `missing` with no latency.
 
 Quality metrics average wordings within families, then families equally.
 On answerable slots, `primary_recall` counts any primary, `mrr` uses its

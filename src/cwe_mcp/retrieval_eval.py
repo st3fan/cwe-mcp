@@ -1,5 +1,6 @@
 """Compare candidate retrieval before reasoning, on clean development families only."""
 
+import asyncio
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -141,11 +142,8 @@ async def evaluate(
     queries = {}
     keys = {}
     for family in families:
-        case = family.case
-        for cid, wording in case.wordings.items():
-            queries[cid] = Query.parse(
-                wording + ("\n" + case.context if case.context else "")
-            )
+        for cid, text in family.case.retrieval_inputs.items():
+            queries[cid] = Query.parse(text)
             keys[cid] = family.key
     if families:
         queries.update({cid: Query.parse(text) for cid, text in CONTROLS.items()})
@@ -182,18 +180,21 @@ async def evaluate(
         async with session(settings) as provider:
             for cid, query in queries.items():
                 start = monotonic()
+                requests_before = provider.requests
                 try:
                     vector = (
                         (await provider.embed((query.text,)))[0]
                         if query.needs_vector
                         else None
                     )
-                except ProviderError:
-                    for mode in METHODS[1:]:
-                        observations[mode][cid] = Observation(
-                            None, (monotonic() - start) * 1000
-                        )
-                    continue
+                except (SearchError, asyncio.CancelledError) as exc:
+                    if provider.requests > requests_before:
+                        elapsed_ms = (monotonic() - start) * 1000
+                        for mode in METHODS[1:]:
+                            observations[mode][cid] = Observation(None, elapsed_ms)
+                    if isinstance(exc, ProviderError):
+                        continue
+                    raise
                 embedding_ms = (monotonic() - start) * 1000
                 for mode in METHODS[1:]:
                     start = monotonic()
