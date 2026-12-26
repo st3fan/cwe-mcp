@@ -19,7 +19,7 @@ catalog = typer.Typer(help="Build and query the local CWE catalog.")
 app.add_typer(catalog, name="catalog")
 index = typer.Typer(help="Build local search indexes.")
 app.add_typer(index, name="index")
-evaluation = typer.Typer(help="Check cases, collect a baseline and score predictions.")
+evaluation = typer.Typer(help="Check cases, collect predictions and compare runs.")
 app.add_typer(evaluation, name="eval")
 
 
@@ -265,8 +265,16 @@ def retrieval(
         raise typer.Exit(1)
 
 
-@evaluation.command()
-def baseline(
+@evaluation.command(
+    "grounded",
+    help="Preview classification with retrieval. --live sends reports and catalog evidence to OpenAI.",
+)
+@evaluation.command(
+    "baseline",
+    help="Preview direct classification without retrieval. --live sends reports to OpenAI.",
+)
+def collect_predictions(
+    ctx: typer.Context,
     split: Split = "development",
     repetitions: Annotated[int, typer.Option(min=1, max=100)] = 1,
     dataset: Path = Path("evaluations/v1"),
@@ -278,24 +286,24 @@ def baseline(
         Path | None, typer.Option(help="New JSON run file, required with --live.")
     ] = None,
 ) -> None:
-    """Preview the direct baseline offline unless --live is specified."""
-    from .baseline import baseline as run_baseline
+    from .classification_eval import collect
+    from .index import Corpus, SearchError
 
-    root = _catalog_root(RELEASE.version)
     try:
+        hybrid = None
+        if ctx.info_name == "grounded":
+            release, directory = _index_paths(RELEASE.version)
+            corpus = Corpus.read(release)
+            hybrid = (corpus, directory)
+            records = corpus.catalog
+        else:
+            records = load_catalog(_catalog_root(RELEASE.version) / RELEASE.version)
         report = asyncio.run(
-            run_baseline(
-                dataset,
-                load_catalog(root / RELEASE.version),
-                split,
-                repetitions,
-                live,
-                output,
-            )
+            collect(dataset, records, split, repetitions, live, output, hybrid)
         )
-    except (CatalogError, DatasetError) as exc:
+    except (CatalogError, DatasetError, SearchError) as exc:
         typer.echo(str(exc), err=True)
-        raise typer.Exit(1) from exc
+        raise typer.Exit(1) from None
     typer.echo(json.dumps(report, indent=2))
     if live and report["stop_reason"] != "complete":
         typer.echo("Collection stopped early. Saved a partial run.", err=True)

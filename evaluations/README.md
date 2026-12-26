@@ -206,6 +206,40 @@ or permanent provider error stops collection, saves a partial run and exits
 nonzero. Scoring keeps unattempted slots as missing. A new invocation starts
 a new budget and does not resume an earlier run.
 
+## Collect a matched grounded run
+
+Preview `uv run --offline cwe-mcp eval grounded --split development --repetitions 3`.
+Both collectors use `CWE_MCP_BASELINE_` for reasoning, independently of the
+interactive classifier. Keep the same model snapshot, output limit, split,
+revisions and repetitions. The input allowance defaults to 32,768 for grounded
+requests to accommodate catalog evidence, versus 4,096 for direct requests.
+An explicit `MAX_INPUT_TOKENS` overrides either default. The runner never
+truncates candidates to fit.
+
+The top-level preview prices reasoning only. Check `embedding.full_plan_usd`
+and the separate [embedding limits](../README.md#preview-a-hybrid-index) too.
+The embedding session spans the run, so either `MAX_SECONDS` can stop it.
+Live collection requires a verified hybrid index and separate approval for
+both budgets. It sends the combined report for embedding when needed, then
+the report and up to ten candidates to OpenAI for reasoning, just like
+[`classify`](../README.md#classify-a-report). An empty search skips reasoning.
+
+After scoring the direct baseline, set accuracy and recall targets before
+comparing results. For an approved matched run:
+
+```sh
+uv run cwe-mcp eval grounded --split development --repetitions 3 --live --output grounded.json
+uv run --offline cwe-mcp eval score direct.json --compare grounded.json
+```
+
+`collection.estimated_usd` includes **both** stages. `collection.requests` counts
+reasoning attempts. `collection.embedding` breaks out retrieval time, embedding
+requests, reported tokens, estimated cost, settings and artifact checksums.
+Each prediction records the candidate order, retrieval usage and reasoning
+attempts. Inspect candidates to distinguish retrieval misses from reasoning
+mistakes. Neither collector saves reports, explanations or justifications.
+Assess explanation quality separately.
+
 ## Score saved runs
 
 Use `cwe-mcp eval score RUN.json` with the same local catalog and dataset as
@@ -241,18 +275,22 @@ Freeze `families` and `repetitions` (1–100) before collecting results. Each
 family includes every wording, with repetitions numbered from 1. The scorer
 checks the current review and revision, including the wording and context.
 It rejects duplicate or unknown slots. Predictions may arrive out of order.
-Pairs require the same family revisions, split, repetitions, model and exact
-reasoning settings (a flat JSON object of scalar values). Prompt versions may
-differ. Use a retrieval version and pre-reasoning `candidates` array for
+Pairs require the same family revisions, split, repetitions, model, answer
+format and exact reasoning settings (a flat JSON object of scalar values).
+`direct-v2` and `grounded-v1` use the same `explained-v1` answer format.
+Older files without `answer_format` still score as `ids-v1`; collect a new
+baseline to compare with `explained-v1`. Use a retrieval version and pre-reasoning `candidates` array for
 `grounded` runs only. Omit candidates when retrieval itself failed.
 
 For `answered`, record both `raw` proposals and `final` returned recommendations.
 Each has the form `{"ranked":[12,34,56],"coexisting":[56]}`. Rank all IDs
 together, primary first. The optional `coexisting` subset marks independent
 secondary weaknesses; other secondary IDs are alternatives. Preserve the
-original order and invalid IDs. Record rejected proposals under `raw` with
-`validation_failure` and no `final`. Use `abstained`, `provider_failure` or
-`retrieval_failure` without recommendations. See the [synthetic prediction
+original order and invalid IDs. Record rejected proposals under `raw` when
+representable, with `validation_failure` and no `final`. Use `abstained`,
+`provider_failure` or `retrieval_failure` without recommendations. An empty
+search has `outcome: no_candidates` and `candidates: []`. It earns no
+abstention credit. See the [synthetic prediction
 fixtures](../tests/fixtures/predictions.json) for examples, not benchmark results.
 
 ### Reading the report

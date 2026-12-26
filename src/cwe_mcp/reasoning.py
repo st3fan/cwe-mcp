@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Literal
 
 import httpx2
 from openai import OpenAIError
@@ -82,6 +82,7 @@ class Reasoner:
     key: SecretStr = field(init=False, repr=False)
     estimated_usd: Decimal = Decimal(0)
     attempts: list[Attempt] = field(default_factory=list)
+    stop_reason: Literal["requests", "budget", "tokens", "provider_error"] | None = None
 
     def __post_init__(self) -> None:
         try:
@@ -94,14 +95,20 @@ class Reasoner:
         self.check_budget()
 
     def check_budget(self) -> None:
-        if (
-            len(self.attempts) >= self.settings.max_requests
-            or self.estimated_usd + self.settings.reserve > self.settings.max_usd
-        ):
+        if len(self.attempts) >= self.settings.max_requests:
+            self.stop_reason = "requests"
+        elif self.estimated_usd + self.settings.reserve > self.settings.max_usd:
+            self.stop_reason = "budget"
+        if self.stop_reason:
             raise ClassificationError("limit_reached")
 
-    async def decide(self, prompt: str) -> Proposal:
+    async def decide(self, prompt: str, *, grounded: bool = True) -> Proposal:
         settings = self.settings
+        guidance = (
+            _GROUNDING
+            if grounded
+            else "Use your own CWE knowledge. Set review_justification to null."
+        )
         for retry in range(settings.retries + 1):
             self.check_budget()
             attempt = Attempt(settings.reserve)
@@ -119,6 +126,7 @@ class Reasoner:
                     or len(request.content) + 256 > settings.max_input_tokens
                 ):
                     blocked = True
+                    self.stop_reason = "tokens"
                     raise ClassificationError("limit_reached")
                 sent = True
                 self.attempts.append(attempt)
@@ -141,7 +149,7 @@ class Reasoner:
                     agent = Agent(
                         OpenAIResponsesModel(settings.model, provider=provider),
                         output_type=NativeOutput(Proposal, strict=True),
-                        instructions=f"{_TASK}\n{_GROUNDING}",
+                        instructions=f"{_TASK}\n{guidance}",
                         retries=0,
                         model_settings=OpenAIResponsesModelSettings(
                             max_tokens=settings.max_output_tokens,
@@ -179,6 +187,8 @@ class Reasoner:
                 ClassificationError,
             ):
                 # Malformed responses can escape SDK parsing with private data.
+                if not blocked:
+                    self.stop_reason = "provider_error"
                 raise ClassificationError(
                     "limit_reached" if blocked else "provider_failure"
                 ) from None
@@ -187,6 +197,7 @@ class Reasoner:
                     usage.input_tokens > settings.max_input_tokens
                     or usage.output_tokens > settings.max_output_tokens
                 ):
+                    self.stop_reason = "tokens"
                     raise ClassificationError("limit_reached")
                 return result.output
             finally:
