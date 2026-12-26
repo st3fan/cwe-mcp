@@ -255,7 +255,8 @@ def test_classification_cli(
     runner = CliRunner()
     raw = REPORT.model_dump_json()
     args = ["classify", "--live"]
-    assert "--live" in runner.invoke(app, ["classify"], input=raw).stderr
+    refused = runner.invoke(app, ["classify"], input=raw)
+    assert refused.exit_code == 2 and "OpenAI" in refused.stderr and not provider.calls
     for invalid in [
         b"private\xff",
         b'{"description":"private","prompt":"other"}',
