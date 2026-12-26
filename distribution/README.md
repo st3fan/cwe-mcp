@@ -29,7 +29,7 @@ the Dockerfile when changing data revisions.
 `cwe-5.1-r1.tar` freezes the catalog and both search indexes for image builds.
 The [SHA-256 pin](bundle.sha256) is part of the source tree. Keep the archive
 and generated data out of Git. Installing or repacking requires neither an API
-key nor a network connection after [source setup](../README.md#install-from-source).
+key nor a network connection after [source setup](../DEVELOPING.md#install-from-source).
 
 ## Image tags
 
@@ -60,7 +60,7 @@ It also accepts a local build or a full GHCR reference via `CWE_MCP_IMAGE`.
 For deployments, record the known-good multi-platform digest and use
 `ghcr.io/st3fan/cwe-mcp@sha256:…` with the full digest. To upgrade, set the new
 reference, run `docker compose pull` and `docker compose up -d --wait`, then
-repeat the [authenticated lookup](../README.md#run-with-docker). To roll back,
+repeat the [authenticated lookup](../ABOUT.md#run-with-docker). To roll back,
 restore the previous reference and repeat. With `docker run`, pull the chosen
 digest, stop the old container and recreate it. Data travels with the image.
 
@@ -72,7 +72,7 @@ digest, stop the old container and recreate it. Data travels with the image.
    reference with `docker buildx imagetools inspect "$CWE_MCP_IMAGE"`. Record
    the index digest and compare both Linux platform digests with the tested
    AMD64 and ARM64 builds. Pull anonymously on each platform.
-3. Run the [quick start](../README.md#run-with-docker) using that image and
+3. Run the [quick start](../README.md#docker-compose) using that image and
    only the two credentials. Confirm healthy startup, authenticated lookup,
    anonymous denial and shutdown. Do not announce availability until these pass.
 
@@ -136,8 +136,8 @@ the catalog manifest, ordered rows and model. No user reports are inputs.
   no OpenAI-supplied module. The [publication policy](https://openai.com/policies/sharing-publication-policy/)
   does not specifically address vector indexes. Confirm the generating account's
   terms and resolve any additional restrictions before uploading.
-- For a refresh, review the [source pin](../README.md#catalog-integrity-and-layout)
-  and rebuild the catalog. A [new embedding run](../README.md#preview-a-hybrid-index)
+- For a refresh, review the [source pin](../DEVELOPING.md#catalog-integrity-and-layout)
+  and rebuild the catalog. A [new embedding run](../DEVELOPING.md#preview-a-hybrid-index)
   costs money, requires approval and can produce different bytes. Use a new
   data revision. Compare two clean assemblies, review the notices and digests,
   and update the provenance and pin together. Test installation from that pin.

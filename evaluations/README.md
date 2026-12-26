@@ -98,7 +98,7 @@ With no eligible families it plans zero requests and refuses live collection.
 Otherwise it adds two fixed controls, “Orchid gardening tips” and “zxqvtyzz”.
 Keep these separate from the reviewed insufficient-evidence cases.
 
-Use the [embedding settings](../README.md#preview-a-hybrid-index) and a verified
+Use the [embedding settings](../DEVELOPING.md#preview-a-hybrid-index) and a verified
 hybrid directory. Check the plan against your limits: the full development
 set needs 77 requests before retries, more than the default 50. Get separate
 approval for the selection, pricing and limits before adding `--live`. Live
@@ -217,12 +217,12 @@ An explicit `MAX_INPUT_TOKENS` overrides either default. The runner never
 truncates candidates to fit.
 
 The top-level preview prices reasoning only. Check `embedding.full_plan_usd`
-and the separate [embedding limits](../README.md#preview-a-hybrid-index) too.
+and the separate [embedding limits](../DEVELOPING.md#preview-a-hybrid-index) too.
 The embedding session spans the run, so either `MAX_SECONDS` can stop it.
 Live collection requires a verified hybrid index and separate approval for
 both budgets. It sends the combined report for embedding when needed, then
 the report and up to ten candidates to OpenAI for reasoning, just like
-[`classify`](../README.md#classify-a-report). An empty search skips reasoning.
+[`classify`](../ABOUT.md#classify-a-report). An empty search skips reasoning.
 
 After scoring the direct baseline, set accuracy and recall targets before
 comparing results. For an approved matched run:
