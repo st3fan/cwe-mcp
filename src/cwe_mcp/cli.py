@@ -152,8 +152,14 @@ def build_index(
 def search(
     version: str = RELEASE.version,
     limit: Annotated[int, typer.Option(min=1, max=50)] = 10,
+    mode: Annotated[
+        Literal["keyword", "semantic", "hybrid"],
+        typer.Option(
+            help="Semantic and hybrid send query text to OpenAI and incur charges."
+        ),
+    ] = "keyword",
 ) -> None:
-    """Read a UTF-8 query from stdin and search the installed index offline."""
+    """Read a UTF-8 query from stdin. Keyword search stays offline."""
     from .index import Collection, Corpus, SearchError
     from .search import MAX_QUERY_BYTES
     from .search import search as rank
@@ -161,7 +167,9 @@ def search(
     release, directory = _index_paths(version)
     try:
         query = sys.stdin.buffer.read(MAX_QUERY_BYTES + 1).decode()
-        result = rank(Collection.read(Corpus.read(release), directory), query, limit)
+        result = asyncio.run(
+            rank(Collection.read(Corpus.read(release), directory), query, limit, mode)
+        )
     except UnicodeDecodeError:
         typer.echo("Expected UTF-8 input.", err=True)
         raise typer.Exit(1) from None
