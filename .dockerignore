@@ -1,0 +1,12 @@
+**
+!LICENSE
+!README.md
+!pyproject.toml
+!uv.lock
+!src/cwe_mcp/*.py
+!src/cwe_mcp/CWE-TERMS.txt
+!distribution/bundle.py
+!distribution/bundle.sha256
+!distribution/entrypoint.py
+!distribution/healthcheck.py
+!distribution/NOTICES.txt
