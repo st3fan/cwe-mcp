@@ -6,12 +6,17 @@ from decimal import Decimal
 from pathlib import Path
 
 import httpx2
+import numpy as np
 import pytest
 from typer.testing import CliRunner
 
 from cwe_mcp import cli
+from cwe_mcp.catalog_store import _publish
 from cwe_mcp.catalog_xml import parse_catalog
 from cwe_mcp.evaluation import Case, DatasetError, find_overlaps, load_dataset
+from cwe_mcp.index import Corpus, publish
+from cwe_mcp.retrieval_eval import Observation, expansion_changes
+from cwe_mcp.search import Hit, Results
 
 DATA = Path(__file__).parents[1] / "evaluations" / "v1"
 CATALOG = parse_catalog(
@@ -94,12 +99,20 @@ def test_overlap_sources_and_eight_word_boundary() -> None:
             description="One two three",
             context="Start. if a b check End",
         ),
+        Case(
+            family_id="064",
+            description="xyz",
+            context="First xyz a specific case context one two",
+        ),
+        Case(family_id="065", description="A collection"),
     ]
     assert find_overlaps(cases, CATALOG) == {
-        "060": {"061-a", "CWE-1:description"},
+        "060": {"061-a", "CWE-1:description", "CWE-1:index:3"},
         "061": {"060-b", "CWE-1:observed:1"},
         "062": set(),
-        "063": {"CWE-1:extended", "CWE-1:demonstrative:1"},
+        "063": {"CWE-1:extended", "CWE-1:demonstrative:1", "CWE-1:index:4"},
+        "064": {"CWE-1:index:2", "CWE-1:index:row"},
+        "065": {"CWE-4:index:2"},
     }
 
 
@@ -505,6 +518,144 @@ def test_baseline_preview_and_live_gates(
     assert "model" in runner.invoke(cli.app, live).stderr
     assert runner.invoke(cli.app, args).exit_code == 0
     assert not provider and not output.exists()
+
+
+def test_retrieval_empty_preview(
+    dataset: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _publish(dataset, CATALOG)
+    monkeypatch.setenv("CWE_MCP_CATALOG_DIR", str(dataset))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    args = ["eval", "retrieval", "--dataset", str(dataset)]
+    preview = json.loads(CliRunner().invoke(cli.app, args).stdout)
+    assert preview["slots"] == preview["batches"] == 0 and preview["excluded"] == 60
+    assert "No reviewed" in CliRunner().invoke(cli.app, [*args, "--live"]).stderr
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_retrieval_comparison(
+    runs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, failure: bool
+) -> None:
+    directory = runs[0].parent
+    _publish(directory, CATALOG)
+    monkeypatch.setenv("CWE_MCP_CATALOG_DIR", str(directory))
+    monkeypatch.setenv("CWE_MCP_INDEX_DIR", str(directory / "hybrid"))
+    monkeypatch.setenv("OPENAI_API_KEY", "private-credential")
+    for name, value in {
+        "PRICING_DATE": "2026-12-26",
+        "USD_PER_MILLION": "1",
+        "MAX_USD": "0.01",
+    }.items():
+        monkeypatch.setenv(f"CWE_MCP_EMBEDDING_{name}", value)
+    calls: list[str] = []
+
+    async def respond(
+        transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
+    ) -> httpx2.Response:
+        assert request.url.path == "/v1/embeddings"
+        (text,) = json.loads(request.content)["input"]
+        calls.append(text)
+        if failure and len(calls) in (2, 5):
+            return httpx2.Response(503, text="private failure")
+        # First wording and paraphrase: rank ID 2 first. Coexisting case:
+        # rank ID 1 first, then ID 2. Last two controls have no qualifying hits.
+        pair = [(0, 1), (0, 1), (1, 0), (0.8, 0.6), (0, 0), (0, 0)][len(calls) - 1]
+        vector = [*pair, int(len(calls) > 4), *([0] * 1533)]
+        return httpx2.Response(
+            200,
+            json={
+                "object": "list",
+                "model": "text-embedding-3-small",
+                "usage": {"prompt_tokens": 1, "total_tokens": 1},
+                "data": [{"index": 0, "object": "embedding", "embedding": vector}],
+            },
+        )
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", respond)
+    args = ["eval", "retrieval", "--dataset", str(directory)]
+    runner = CliRunner()
+    preview = json.loads(runner.invoke(cli.app, args).stdout)
+    assert preview["case_ids"] == ["001-a", "001-b", "003-a", "007-a"]
+    assert not calls and preview["batches"] == 6
+    publish(
+        Corpus.read(directory / "5.1"),
+        directory / "hybrid",
+        np.eye(7, 1536, dtype=np.float32),
+    )
+    result = runner.invoke(cli.app, [*args, "--live"])
+    assert result.exit_code == int(failure), result.exception
+    report = json.loads(result.stdout)
+    assert "private" not in result.output and all(
+        text not in result.output for text in calls
+    )
+    assert report["shared_embedding"]["requests"] == len(calls) == 6
+    assert report["complete"] != failure
+    for method in ("keyword", "semantic", "hybrid", "expanded"):
+        row = report["results"][method]
+        assert list(row["at"]) == ["5", "10", "20"]
+        assert row["standalone_estimated_usd"] == (
+            "0" if method == "keyword" else report["shared_embedding"]["estimated_usd"]
+        )
+        assert row["at"]["5"]["outcomes"]["provider_failure"] == (
+            2 if failure and method != "keyword" else 0
+        )
+    metrics = report["results"]["semantic"]["at"]["10"]
+    assert metrics["primary_recall"]["value"] == (0.75 if failure else 1.0)
+    assert metrics["group_coverage"]["value"] == (0.75 if failure else 1.0)
+    assert metrics["mrr"]["value"] == (0.5 if failure else 0.75)
+    assert metrics["paraphrase_agreement"]["value"] == (None if failure else 1.0)
+    assert metrics["controls"]["insufficient"]["spurious"] == 1
+    assert metrics["controls"]["unrelated"]["empty"] == int(not failure)
+    assert metrics["controls"]["meaningless"]["empty"] == 1
+    if not failure:
+        calls.clear()
+        monkeypatch.setenv("CWE_MCP_EMBEDDING_MAX_REQUESTS", "1")
+        partial = runner.invoke(cli.app, [*args, "--live"])
+        assert partial.exit_code == 1 and len(calls) == 1
+        scores = json.loads(partial.stdout)["results"]["semantic"]["at"]["20"]
+        assert scores["outcomes"]["missing"] == 5
+        assert scores["primary_recall"]["value"] == 0.25
+
+
+def test_expansion_counts_displaced_groups_even_when_net_coverage_ties(
+    runs: tuple[Path, Path],
+) -> None:
+    key = load_dataset(runs[0].parent)[1][6][1]
+
+    def observation(ids: list[int]) -> Observation:
+        hits = [
+            Hit(
+                id=i,
+                name="fixture",
+                kind="weakness",
+                status="Stable",
+                eligibility="eligible",
+                url="fixture",
+                rank=r,
+                sources=["keyword"],
+                channel_ranks={"keyword": r},
+                traversal=[],
+                mapping=CATALOG.entries[2].mapping,
+            )
+            for r, i in enumerate(ids, 1)
+        ]
+        return Observation(Results(version="5.1", truncated=False, hits=hits), 1)
+
+    before = {"007-a": observation([8, 9, 10, 11, 2, 1])}
+    after = {"007-a": observation([8, 9, 10, 11, 1, 7])}
+    at5 = expansion_changes({"007-a": key}, before, after, 5)
+    assert at5["changes"] == {"007-a": {"added": [1], "displaced": [2]}}
+    assert (
+        at5["group_gains"]
+        == at5["group_losses"]
+        == {"value": 0.5, "planned": 1, "observations": 1, "families": 1}
+    )
+    at10 = expansion_changes({"007-a": key}, before, after, 10)
+    assert (
+        at10["group_gains"]
+        == at10["group_losses"]
+        == {"value": 0, "planned": 1, "observations": 1, "families": 1}
+    )
 
 
 def collect_args(path: Path) -> list[str]:

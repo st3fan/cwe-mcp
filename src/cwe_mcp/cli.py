@@ -192,6 +192,33 @@ def check(dataset: Path = Path("evaluations/v1")) -> None:
 
 
 @evaluation.command()
+def retrieval(
+    dataset: Path = Path("evaluations/v1"),
+    live: Annotated[
+        bool,
+        typer.Option(
+            "--live",
+            help="Send reviewed development inputs and controls to OpenAI for embedding.",
+        ),
+    ] = False,
+) -> None:
+    """Preview a development-only retrieval comparison. No reasoning calls."""
+    from .index import Corpus, SearchError
+    from .retrieval_eval import evaluate
+
+    release, directory = _index_paths(RELEASE.version)
+    try:
+        report = asyncio.run(evaluate(dataset, Corpus.read(release), directory, live))
+    except (CatalogError, SearchError, DatasetError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(json.dumps(report, indent=2))
+    if live and not report["complete"]:
+        typer.echo("Incomplete comparison. See the failure counts.", err=True)
+        raise typer.Exit(1)
+
+
+@evaluation.command()
 def baseline(
     split: Split = "development",
     repetitions: Annotated[int, typer.Option(min=1, max=100)] = 1,

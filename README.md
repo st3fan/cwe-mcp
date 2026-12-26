@@ -200,6 +200,14 @@ Both commands use local files only. The scorer rejects unreviewed or stale
 cases. To exercise a paired comparison without approving any benchmark labels
 or installing the catalog, run `uv run --offline pytest -k paired_saved_runs`.
 
+## Preview a retrieval comparison
+
+`uv run --offline cwe-mcp eval retrieval` previews the clean development
+inputs, controls and embedding budget without needing an index or API key.
+Read the [comparison guide](evaluations/README.md#compare-retrieval-methods)
+before approving a live run. It compares keyword, semantic, hybrid and
+hierarchy-expanded candidates at 5, 10 and 20 without calling a classifier.
+
 ## Preview a direct baseline
 
 ```sh
