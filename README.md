@@ -3,8 +3,8 @@
 `cwe-mcp` aims to help security engineers and automated review tools classify
 reported vulnerabilities using MITRE's Common Weakness Enumeration (CWE).
 
-**Current status:** the CLI can build and query a local copy of CWE 5.1
-and check the evaluation dataset against it.
+**Current status:** the CLI can build and query a local copy of CWE 5.1,
+check evaluation cases and score saved predictions offline.
 Search, classification and the MCP server are not available yet.
 
 ## Install from source
@@ -78,7 +78,7 @@ overwrites a different release directory. If a build fails, keep the old data,
 build into a fresh root and verify lookup there before switching over.
 Keep downloaded and generated files out of Git.
 
-## Check evaluation cases offline
+## Check cases and score predictions offline
 
 After building the catalog, run this from the repository root:
 
@@ -92,6 +92,18 @@ wording changes separately. The command reports eligibility, exclusions and
 possible text overlap as JSON. A successful check does not approve any labels,
 score predictions or call a model. The dataset lives in the checkout, outside
 the wheel. Pass `--dataset /path/to/evaluations/v1` from another directory.
+
+Once you have independently approved cases and [saved runs](evaluations/README.md#score-saved-runs),
+score one method or compare both on the same inputs:
+
+```sh
+uv run --offline cwe-mcp eval score direct.json
+uv run --offline cwe-mcp eval score direct.json --compare grounded.json
+```
+
+Both commands use local files only. The scorer rejects unreviewed or stale
+cases. To exercise a paired comparison without approving any benchmark labels
+or installing the catalog, run `uv run --offline pytest -k paired_saved_runs`.
 
 ## Contributor checks
 

@@ -172,3 +172,229 @@ def test_only_current_approved_clean_families_count(dataset: Path) -> None:
     assert result["counts"]["development"]["single"]["eligible"] == 1
     assert result["counts"]["development"]["total"]["excluded"] == 59
     assert result["counts"]["held_out"]["total"]["eligible"] == 0
+
+
+@pytest.fixture
+def runs(dataset: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    # In this disposable catalog, 1 requires notes, 2 and 7 are eligible, 3 is excluded.
+    monkeypatch.setitem(
+        CATALOG.entries, 7, CATALOG.entries[2].model_copy(update={"id": 7})
+    )
+    answers = dataset / "answers.jsonl"
+    edit(answers, 1, too_broad=[3], too_specific=[7])
+    # Both primary alternatives still need independent ID 1.
+    edit(answers, 7, primary=[2, 7])
+    edit(dataset / "batches" / "01.jsonl", 2, context="Observed.")
+    check = CliRunner().invoke(cli.app, ["eval", "check", "--dataset", str(dataset)])
+    assert check.exit_code == 0, check.output
+    families = json.loads(check.stdout)["families"]
+    plan = []
+    for fid in ("001", "002", "003", "007"):
+        revision = families[fid]["revision"]
+        edit(
+            answers,
+            int(fid),
+            review={
+                "reviewer": "Test fixture",
+                "decision": "approved",
+                "revision": revision,
+            },
+        )
+        plan.append({"family_id": fid, "revision": revision})
+    predictions = json.loads(
+        (Path(__file__).parent / "fixtures" / "predictions.json").read_bytes()
+    )
+    for method in ("direct", "grounded"):
+        run = {
+            "format_version": 1,
+            "scoring_version": 1,
+            "dataset_version": "v1",
+            "catalog_version": "5.1",
+            "method": method,
+            "model": "fixture",
+            "settings": {"temperature": 0},
+            "split": "development",
+            "repetitions": 2,
+            "families": plan if method == "direct" else plan[::-1],
+            "prompt_version": method + "-v1",
+            "retrieval_version": None if method == "direct" else "fixture-v1",
+            "predictions": predictions[method],
+        }
+        (dataset / f"{method}.json").write_text(json.dumps(run))
+    return dataset / "direct.json", dataset / "grounded.json"
+
+
+def score_args(run: Path, compare: Path | None = None) -> list[str]:
+    args = ["eval", "score", str(run), "--dataset", str(run.parent)]
+    if compare:
+        args.extend(["--compare", str(compare)])
+    return args
+
+
+def test_paired_saved_runs(runs: tuple[Path, Path]) -> None:
+    result = CliRunner().invoke(cli.app, score_args(*runs))
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["integrity_passed"]
+    clean = report["clean"]
+    baseline = clean["direct"]["metrics"]
+    # 001 has four misses, including an invalid leading ID. 007 has two hits.
+    assert baseline["top_1"] == {
+        "value": 0.5,
+        "families": 2,
+        "observations": 6,
+        "planned": 6,
+    }
+    assert baseline["mrr"]["value"] == 0.625  # mean of (1/2 + 1/4 + 1/4 + 0)/4 and 1
+    assert baseline["recall_at_3"]["value"] == 0.625
+    assert baseline["recall_at_5"]["value"] == 0.75
+    assert baseline["coexisting_recall"]["value"] == 0.5
+    assert baseline["candidate_recall"]["value"] is None
+    for name in ("unnecessary_abstention", "too_broad", "too_specific"):
+        assert baseline[name]["value"] == 0.125
+    assert baseline["appropriate_abstention"]["value"] == 0.5
+    assert (
+        baseline["repeat_agreement"]["value"]
+        == baseline["paraphrase_agreement"]["value"]
+        == 0
+    )
+    service = clean["grounded"]
+    assert service["outcomes"] == {
+        "answered": 4,
+        "missing": 1,
+        "abstained": 1,
+        "provider_failure": 1,
+        "validation_failure": 1,
+        "retrieval_failure": 0,
+    }
+    metrics = service["metrics"]
+    assert metrics["appropriate_abstention"]["value"] == 0.5
+    assert metrics["top_1"]["value"] == 0.625
+    assert metrics["candidate_recall"]["value"] == 0.75
+    assert metrics["recall_at_5"]["value"] == 0.5
+    assert metrics["repeat_agreement"] == {
+        "value": 1,
+        "observations": 1,
+        "planned": 4,
+        "families": 1,
+    }
+    assert metrics["paraphrase_agreement"] == {
+        "value": 1,
+        "observations": 1,
+        "planned": 2,
+        "families": 1,
+    }
+    assert service["mapping_validity"]["raw"] == {
+        "ids": 8,
+        "invalid": 3,
+        "missing": 1,
+        "excluded": 1,
+        "outside_candidates": 1,
+        "invalid_rate": 3 / 8,
+    }
+    assert service["mapping_validity"]["final"]["invalid_rate"] == 0
+    paired = clean["grounded_vs_direct"]
+    assert paired["slots"] == {"wins": 4, "losses": 2, "ties": 2}
+    assert paired["rates"]["wins"]["value"] == pytest.approx(5 / 12)
+    overlap = report["overlap"]
+    assert overlap["case_ids"] == ["002-a"]
+    assert overlap["grounded_vs_direct"]["slots"] == {"wins": 1, "losses": 0, "ties": 1}
+    assert overlap["direct"]["mapping_validity"]["raw"]["invalid_rate"] is None
+    assert overlap["grounded"]["outcomes"]["retrieval_failure"] == 1
+
+
+def test_retrieval_miss_and_no_proposals(runs: tuple[Path, Path]) -> None:
+    _, path = runs
+    edit(
+        path,
+        1,
+        predictions=[
+            {
+                "case_id": "001-a",
+                "repetition": i,
+                "outcome": "abstained",
+                "candidates": [7],
+            }
+            for i in (1, 2)
+        ],
+    )
+    result = CliRunner().invoke(cli.app, score_args(path))
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["integrity_passed"] is None
+    service = report["clean"]["grounded"]
+    assert service["mapping_validity"]["final"]["invalid_rate"] is None
+    assert service["metrics"]["candidate_recall"]["value"] == 0
+    assert service["metrics"]["repeat_agreement"]["value"] == 1
+    assert service["metrics"]["paraphrase_agreement"]["value"] is None
+    assert service["metrics"]["unnecessary_abstention"]["value"] == 0.25
+
+
+def test_invalid_final_secondary_fails_with_report(runs: tuple[Path, Path]) -> None:
+    _, path = runs
+    run = json.loads(path.read_text())
+    run["predictions"][0]["final"] = {"ranked": [7, 1], "coexisting": [1]}
+    path.write_text(json.dumps(run))
+    result = CliRunner().invoke(cli.app, score_args(path))
+    assert result.exit_code == 1 and "Invalid final" in result.stderr
+    report = json.loads(result.stdout)
+    assert not report["integrity_passed"]
+    assert (
+        report["clean"]["grounded"]["mapping_validity"]["final"]["invalid_rate"]
+        == 1 / 5
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"model": "other"},
+        {"settings": {"temperature": 1}},
+        {"split": "held_out"},
+        {"repetitions": 3},
+        {"catalog_version": "latest"},
+        {"scoring_version": 2},
+        {"method": "direct"},
+        {"families": [{"family_id": "001", "revision": "0" * 64}]},
+    ],
+)
+def test_incompatible_runs(runs: tuple[Path, Path], change: dict[str, object]) -> None:
+    edit(runs[1], 1, **change)
+    result = CliRunner().invoke(cli.app, score_args(*runs))
+    assert result.exit_code == 1 and not result.stdout
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "duplicate",
+        "unknown",
+        "repetition",
+        "unreviewed",
+        "stale",
+        "revision",
+        "abstention",
+    ],
+)
+def test_rejects_inconsistent_run(runs: tuple[Path, Path], change: str) -> None:
+    path, _ = runs
+    run = json.loads(path.read_text())
+    prediction = run["predictions"][0]
+    match change:
+        case "duplicate":
+            run["predictions"].append(prediction)
+        case "unknown":
+            prediction["case_id"] = "007-b"
+        case "repetition":
+            prediction["repetition"] = 3
+        case "unreviewed":
+            edit(path.parent / "answers.jsonl", 1, review=None)
+        case "stale":
+            edit(path.parent / "batches" / "01.jsonl", 1, context="Changed facts.")
+        case "revision":
+            run["families"][0]["revision"] = "0" * 64
+        case "abstention":
+            run["predictions"][5]["outcome"] = "abstained"
+    path.write_text(json.dumps(run))
+    result = CliRunner().invoke(cli.app, score_args(path))
+    assert result.exit_code == 1 and not result.stdout
