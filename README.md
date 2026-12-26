@@ -5,7 +5,8 @@ reported vulnerabilities using MITRE's Common Weakness Enumeration (CWE).
 
 **Current status:** the CLI can build and search a local copy of CWE 5.1,
 classify reports with OpenAI and compare direct and catalog-grounded predictions
-on reviewed cases. MCP clients can look up catalog records over stdio.
+on reviewed cases. MCP clients can look up catalog records over stdio or
+authenticated Streamable HTTP.
 
 ## Install from source
 
@@ -67,6 +68,31 @@ message must fit in 64 KiB including the newline. Oversize input closes stdio.
 Call `get_cwe` with `{"identifier":"CWE-79"}` to return the same structured
 record as `catalog get`. The server verifies the catalog once at startup and
 never downloads data or sends lookups to a provider. Restart to load changes.
+
+### Streamable HTTP
+
+Set `CWE_MCP_TRANSPORT=http` and supply `CWE_MCP_BEARER_TOKEN` through the
+environment before starting `cwe-mcp serve`. Generate a long random token
+distinct from the OpenAI key. Configure the client for Streamable HTTP at
+`/mcp` with `Authorization: Bearer <token>` on **every request**, including
+discovery and initialization. No OAuth, cookies or query tokens. Never put
+secrets in command arguments. Restart the server to rotate the token.
+
+`CWE_MCP_HTTP_HOST` defaults to `127.0.0.1` and `CWE_MCP_HTTP_PORT` to `8000`.
+The stateless endpoint limits each message body to 64 KiB. Set
+`CWE_MCP_HTTP_ALLOWED_HOSTS` to a JSON array of Host values, for example
+`["cwe.example.org","127.0.0.1"]`. Defaults are loopback names and addresses.
+A host without a port also permits the listening port. Clients normally omit
+Origin. To trust specific origins set `CWE_MCP_HTTP_ALLOWED_ORIGINS`, for
+example `["https://client.example.org"]`. The default is `[]`. There is no
+cross-origin browser API.
+
+For remote access, terminate HTTPS at a reverse proxy, preserve Authorization,
+Host and Origin, and prevent direct connections to the backend. Disable proxy
+logging of headers, query strings and bodies. Use authenticated `GET /healthz`
+for readiness: HTTP 200 with `ready` means local startup checks passed. It
+never contacts OpenAI or verifies provider availability. An unavailable
+listener indicates the service is not ready.
 
 ## Catalog integrity and layout
 
