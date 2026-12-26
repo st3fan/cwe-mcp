@@ -120,14 +120,28 @@ def _index_paths(version: str) -> tuple[Path, Path]:
 @index.command("build")
 def build_index(
     version: Annotated[str, typer.Option("--version")],
-    mode: Literal["keyword"] = "keyword",
+    mode: Literal["keyword", "hybrid"] = "keyword",
+    live: Annotated[
+        bool,
+        typer.Option("--live", help="Send catalog rows to OpenAI and incur charges."),
+    ] = False,
 ) -> None:
     """Build an immutable index from an installed catalog."""
     from .index import Corpus, SearchError, publish
 
     release, directory = _index_paths(version)
     try:
-        manifest = publish(Corpus.read(release), directory)
+        corpus = Corpus.read(release)
+        if mode == "hybrid":
+            from .embeddings import build
+
+            typer.echo(
+                json.dumps(asyncio.run(build(corpus, directory, live)), indent=2)
+            )
+            return
+        if live:
+            raise typer.BadParameter("--live requires --mode hybrid.")
+        manifest = publish(corpus, directory)
     except (CatalogError, SearchError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc

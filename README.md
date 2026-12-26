@@ -51,8 +51,8 @@ deprecated and obsolete entries, groupings and views remain available for
 lookup but are excluded from recommendations.
 
 Only `catalog build` contacts MITRE. Lookup never downloads or repairs files,
-follows references or sends IDs to a service. Only `eval baseline --live`
-contacts OpenAI. Invalid IDs, unsupported versions and missing or corrupt
+follows references or sends IDs to a service. Live embedding and baseline
+commands contact OpenAI. Invalid IDs, unsupported versions and missing or corrupt
 files produce a nonzero exit status and a diagnostic on stderr.
 
 ## Catalog integrity and layout
@@ -111,6 +111,42 @@ and collapses whitespace per field, skips empty fields, joins with newlines
 and rejects rows over 4,096 bytes. `unicode-words-v1` case-folds and splits
 on non-alphanumeric characters. `bm25.json` stores the sorted vocabulary and
 sparse Lucene BM25 scores, without executable serialization.
+
+## Preview a hybrid index
+
+Choose a fresh path. Previewing sends nothing, needs no credentials and
+writes no files. Set the rate and its date from [OpenAI pricing](https://developers.openai.com/api/docs/pricing/)
+to see a dollar estimate. The following values illustrate a single build:
+
+```sh
+export CWE_MCP_INDEX_DIR="$HOME/.local/share/cwe-mcp/hybrid-5.1"
+export CWE_MCP_EMBEDDING_PRICING_DATE=2026-12-26
+export CWE_MCP_EMBEDDING_USD_PER_MILLION=0.02
+export CWE_MCP_EMBEDDING_MAX_USD=0.02
+uv run --offline cwe-mcp index build --version 5.1 --mode hybrid
+```
+
+After approval, supply `OPENAI_API_KEY` through the environment and append
+`--live` to generate the index. Only the normalized `fields-v1` rows go to
+the OpenAI embeddings endpoint. Selected prose can include inline URLs or
+examples. The builder does not append code, example sections, external
+references, evaluation cases or labels. It verifies returned row indices,
+then stores unit vectors in `vectors.f32` (row-major little-endian float32,
+no pickle or embedded header). The manifest binds model, dimensions and
+ordered vector hashes to the same rows as BM25. A repeat build verifies and
+reuses the collection. A keyword-only directory cannot pass hybrid checks.
+
+All embedding limits use the `CWE_MCP_EMBEDDING_` prefix, independently of
+reasoning. `MODEL` and `DIMENSIONS` currently accept only `text-embedding-3-small`
+and 1536. Changing either requires explicit support and a new index. Live
+requests require dated pricing and `MAX_USD`. Each batch contains up to 32
+rows (128 KiB total). `CONCURRENCY` defaults to 1 (maximum 4), `MAX_REQUESTS`
+to 50, `RETRIES` to 0 (maximum 2), `TIMEOUT_SECONDS` to 30 per attempt and
+`MAX_SECONDS` to 300 for the session. The preview includes all retries. The
+builder reserves one token per input byte before each attempt, reconciles
+known usage and retains reservations for unknown usage. Limits apply per
+invocation. Estimates depend on supplied prices and are not billing records.
+Failure cancels pending batches and leaves the previous directory intact.
 
 ## Check cases and score predictions offline
 
