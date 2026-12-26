@@ -179,6 +179,53 @@ def search(
     typer.echo(result.model_dump_json(indent=2))
 
 
+@app.command()
+def classify(
+    live: Annotated[
+        bool,
+        typer.Option(
+            "--live",
+            help="Send the report to OpenAI for embedding and reasoning. Charges apply.",
+        ),
+    ] = False,
+    version: str = RELEASE.version,
+) -> None:
+    """Classify one JSON report from stdin (description and optional context)."""
+    if not live:
+        raise typer.BadParameter(
+            "Classification sends data to OpenAI. Pass --live to consent."
+        )
+    from .classification import ClassificationError, Report
+    from .classifier import Classifier
+    from .index import Collection, Corpus, SearchError
+
+    envelope_limit = 32 * 1024
+    raw = sys.stdin.buffer.read(envelope_limit + 1)
+    try:
+        if len(raw) > envelope_limit:
+            raise ValueError
+        report = Report.model_validate_json(raw)
+    except ValueError:
+        typer.echo(
+            "Invalid report. Supply JSON with a description and optional context (4,096 UTF-8 bytes combined).",
+            err=True,
+        )
+        raise typer.Exit(1) from None
+    release, directory = _index_paths(version)
+    try:
+        collection = Collection.read(
+            Corpus.read(release), directory, require_vectors=True
+        )
+        result = asyncio.run(Classifier(collection).classify(report))
+    except CatalogError, SearchError:
+        typer.echo("Cannot verify the catalog and hybrid index.", err=True)
+        raise typer.Exit(1) from None
+    except ClassificationError as exc:
+        typer.echo(f"Classification failed: {exc.code}.", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(result.model_dump_json(indent=2))
+
+
 @evaluation.command()
 def check(dataset: Path = Path("evaluations/v1")) -> None:
     """Validate cases and report review eligibility against the local CWE catalog."""
