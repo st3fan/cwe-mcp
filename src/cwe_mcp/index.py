@@ -11,6 +11,7 @@ from typing import Literal
 
 import bm25s  # type: ignore[import-untyped]
 import numpy as np
+from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, FiniteFloat, NonNegativeInt
 
 from .catalog import Catalog, CatalogEntry, Grouping, Weakness
@@ -72,6 +73,14 @@ class Corpus:
         return cls(catalog, digest(_read(directory / "manifest.json", 65536)), texts)
 
 
+class EmbeddingSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    model: Literal["text-embedding-3-small"]
+    dimensions: Literal[1536]
+    format: Literal["unit-f32le-v1"]
+    row_hashes: tuple[str, ...]
+
+
 class Manifest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -88,10 +97,24 @@ class Manifest(BaseModel):
     rows: tuple[tuple[int, str], ...]
     documents: int
     checksums: dict[str, str]
+    embedding: EmbeddingSpec | None = None
 
     @classmethod
-    def create(cls, corpus: Corpus, payloads: dict[str, bytes]) -> Manifest:
+    def create(
+        cls,
+        corpus: Corpus,
+        payloads: dict[str, bytes],
+        vectors: NDArray[np.float32] | None,
+    ) -> Manifest:
         return cls(
+            embedding=EmbeddingSpec(
+                model="text-embedding-3-small",
+                dimensions=1536,
+                format="unit-f32le-v1",
+                row_hashes=tuple(digest(row.tobytes()) for row in vectors),
+            )
+            if vectors is not None
+            else None,
             catalog_version=corpus.catalog.version,
             catalog_sha256=corpus.catalog_digest,
             bm25s_version=version("bm25s"),
@@ -162,29 +185,51 @@ class Collection:
     catalog: Catalog
     manifest: Manifest
     keyword: bm25s.BM25
+    vectors: NDArray[np.float32] | None
 
     @classmethod
-    def read(cls, corpus: Corpus, directory: Path) -> Collection:
+    def read(
+        cls, corpus: Corpus, directory: Path, *, require_vectors: bool = False
+    ) -> Collection:
         try:
             manifest = Manifest.model_validate_json(
                 _read(directory / "manifest.json", 1024**2)
             )
             payloads = {"bm25.json": _read(directory / "bm25.json", 16 * 1024**2)}
-            if manifest.model_fields_set != set(
-                Manifest.model_fields
-            ) or manifest != Manifest.create(corpus, payloads):
+            vectors = None
+            if manifest.embedding:
+                shape = (len(corpus.texts), manifest.embedding.dimensions)
+                data = _read(directory / "vectors.f32", 4 * shape[0] * shape[1])
+                payloads["vectors.f32"] = data
+                vectors = np.frombuffer(data, dtype="<f4").reshape(shape)
+                if not np.allclose(np.linalg.norm(vectors, axis=1), 1, atol=1e-6):
+                    raise SearchError("Invalid embedding vectors.")
+            elif require_vectors:
+                raise SearchError(
+                    "A complete hybrid index is required. Choose a fresh directory."
+                )
+            if set(Manifest.model_fields) - manifest.model_fields_set - {
+                "embedding"
+            } or manifest != Manifest.create(corpus, payloads, vectors):
                 raise SearchError("Incompatible or corrupt search collection.")
             postings = Postings.model_validate_json(payloads["bm25.json"])
-            return cls(corpus.catalog, manifest, postings.restore(manifest))
+            return cls(corpus.catalog, manifest, postings.restore(manifest), vectors)
         except ValueError as exc:
             raise SearchError("Invalid search collection.") from exc
 
 
-def publish(corpus: Corpus, directory: Path) -> Manifest:
+def publish(
+    corpus: Corpus, directory: Path, vectors: NDArray[np.float32] | None = None
+) -> Manifest:
     if directory.exists():
-        return Collection.read(corpus, directory).manifest
+        return Collection.read(
+            corpus, directory, require_vectors=vectors is not None
+        ).manifest
     payloads = {"bm25.json": Postings.build(corpus).model_dump_json().encode()}
-    manifest = Manifest.create(corpus, payloads)
+    if vectors is not None:
+        vectors = vectors.astype("<f4", copy=False)
+        payloads["vectors.f32"] = vectors.tobytes()
+    manifest = Manifest.create(corpus, payloads, vectors)
     try:
         directory.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=directory.parent) as temporary:
