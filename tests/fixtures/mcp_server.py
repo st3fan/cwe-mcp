@@ -16,19 +16,68 @@ root = Path(os.environ["CWE_MCP_CATALOG_DIR"])
 async def respond(
     transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
 ) -> httpx2.Response:
-    assert request.url.path == "/v1/embeddings"
+    assert request.url.path in ("/v1/embeddings", "/v1/responses")
+    reasoning = request.url.path == "/v1/responses"
     text = json.loads(request.content)["input"][0]
+    if reasoning:
+        text = json.loads(text["content"])["description"]
     with (root / "calls").open("a") as calls:
-        calls.write("embedding\n")
-    if text == "private failure":
+        calls.write("reasoning\n" if reasoning else "embedding\n")
+    if text == ("private reasoning failure" if reasoning else "private failure"):
         return httpx2.Response(503, text="private response")
-    if text == "private wait":
+    if text == ("private reasoning wait" if reasoning else "private wait"):
         (root / "started").touch()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             (root / "cancelled").touch()
             raise
+    if reasoning:
+        ranked = [
+            {
+                "id": 999 if text == "private invalid" else 2,
+                "role": "primary",
+                "explanation": "The parent fits the description.",
+                "review_justification": None,
+            },
+            {
+                "id": 1,
+                "role": "alternative",
+                "explanation": "The variant may apply.",
+                "review_justification": "The context supports the variant.",
+            },
+        ]
+        missing = "Which check failed?" if text == "private unclear" else None
+        output = json.dumps(
+            {"ranked": [] if missing else ranked, "missing_evidence": missing}
+        )
+        tokens = 2049 if text == "private over budget" else 21
+        return httpx2.Response(
+            200,
+            json={
+                "id": "resp_test",
+                "object": "response",
+                "created_at": 1234567890,
+                "model": "gpt-5.4",
+                "status": "completed",
+                "output": [
+                    {
+                        "id": "msg_test",
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [
+                            {"type": "output_text", "text": output, "annotations": []}
+                        ],
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 123,
+                    "output_tokens": tokens,
+                    "total_tokens": 123 + tokens,
+                },
+            },
+        )
     return httpx2.Response(
         200,
         json={
