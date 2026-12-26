@@ -70,6 +70,10 @@ class ProviderError(SearchError):
     """One batch failed. No provider content crosses this boundary."""
 
 
+class EmbeddingLimit(SearchError):
+    """A request, cost or time limit interrupted the session."""
+
+
 @dataclass
 class Session:
     settings: Settings
@@ -93,7 +97,7 @@ class Session:
                 self.requests >= settings.max_requests
                 or self.estimated_usd + reserve > settings.max_usd
             ):
-                raise SearchError("Embedding request or cost limit reached.")
+                raise EmbeddingLimit("Embedding request or cost limit reached.")
             self.requests += 1
             self.estimated_usd += reserve
             try:
@@ -185,7 +189,7 @@ async def session(settings: Settings) -> AsyncIterator[Session]:
             )
             yield Session(settings, client)
     except TimeoutError:
-        raise SearchError("Embedding time limit reached.") from None
+        raise EmbeddingLimit("Embedding time limit reached.") from None
 
 
 async def build(corpus: Corpus, directory: Path, live: bool) -> dict[str, object]:

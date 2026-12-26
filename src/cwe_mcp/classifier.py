@@ -1,0 +1,91 @@
+"""Transport-independent classification against one verified collection."""
+
+import asyncio
+import json
+
+from pydantic import ValidationError
+
+from . import embeddings
+from .catalog import Weakness
+from .classification import ClassificationError, NoCandidates, Report, Result
+from .index import Collection, SearchError
+from .reasoning import Reasoner, Settings
+from .search import Query, rank
+
+
+async def retrieve(
+    collection: Collection, provider: embeddings.Session, report: Report
+) -> tuple[int, ...]:
+    query = Query.parse(report.query)
+    try:
+        vector = (
+            (await provider.embed((query.text,)))[0] if query.needs_vector else None
+        )
+        results = rank(collection, query, "hybrid", 10, candidates=True, vector=vector)
+    except embeddings.EmbeddingLimit:
+        raise ClassificationError("limit_reached") from None
+    except SearchError:
+        raise ClassificationError("retrieval_failure") from None
+    return tuple(hit.id for hit in results.hits)
+
+
+def grounded_input(
+    collection: Collection, report: Report, candidates: tuple[int, ...]
+) -> str:
+    evidence = []
+    for number in candidates:
+        entry = collection.catalog.entries[number]
+        assert isinstance(entry, Weakness)
+        item = entry.model_dump(
+            include={"id", "name", "abstraction", "description", "mapping"}
+        )
+        item["relationships"] = [
+            edge.model_dump(include={"nature", "target_id", "view_id"})
+            for edge in entry.relationships
+            if edge.target_id in candidates
+        ]
+        evidence.append(item)
+    return json.dumps(
+        {**report.model_dump(), "candidates": evidence},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+class Classifier:
+    """Share one instance across requests. No reports or decisions survive a call."""
+
+    def __init__(self, collection: Collection) -> None:
+        if collection.vectors is None:
+            raise ClassificationError("retrieval_failure")
+        self.collection = collection
+        try:
+            self.settings = Settings.model_validate({})
+            self.embedding = embeddings.Settings.read()
+        except ValidationError, SearchError:
+            raise ClassificationError("configuration_error") from None
+        self._slots = asyncio.Semaphore(self.settings.concurrency)
+
+    async def classify(self, report: Report) -> Result:
+        if self._slots.locked():
+            raise ClassificationError("busy")
+        async with self._slots:
+            reasoner = Reasoner(self.settings)
+            try:
+                async with asyncio.timeout(self.settings.max_seconds):
+                    async with embeddings.session(self.embedding) as provider:
+                        candidates = await retrieve(self.collection, provider, report)
+                    if not candidates:
+                        return NoCandidates(
+                            catalog_version=self.collection.catalog.version
+                        )
+                    proposal = await reasoner.decide(
+                        grounded_input(self.collection, report, candidates)
+                    )
+                    return proposal.validate_mapping(
+                        self.collection.catalog, candidates
+                    )
+            except TimeoutError, embeddings.EmbeddingLimit:
+                raise ClassificationError("limit_reached") from None
+            except SearchError:
+                raise ClassificationError("configuration_error") from None
