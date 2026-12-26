@@ -1,0 +1,15 @@
+cwe-mcp is distributed under the Apache License 2.0 (LICENSE).
+
+The MITRE Corporation's Common Weakness Enumeration (CWE) 5.1 is distributed
+under the copyright and terms in data/5.1/CWE-TERMS.txt. Keep that file with
+all copies. The cwe-mcp project generated the catalog search vectors with
+OpenAI text-embedding-3-small using public CWE text.
+
+Python dependencies retain their own metadata and licenses under
+.venv/lib/python3.15/site-packages/*.dist-info/. FastMCP (fastmcp-slim),
+by Jeremiah Lowin and Nate Nowack, uses Apache-2.0 (see LICENSE).
+https://github.com/PrefectHQ/fastmcp
+
+The Python base image includes the Python license in
+/usr/local/lib/python3.15/LICENSE.txt. Debian package notices are in
+/usr/share/doc/*/copyright and /usr/share/common-licenses/.

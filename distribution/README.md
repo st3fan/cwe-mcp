@@ -1,4 +1,25 @@
-# CWE data bundle
+# Docker image and CWE data bundle
+
+Build from the repository root with Docker BuildKit on Linux AMD64 or ARM64:
+
+```sh
+docker build -t cwe-mcp:test .
+docker run --rm --network=none --read-only cwe-mcp:test catalog get 532
+uv run --locked python distribution/check_image.py
+```
+
+The last command needs a free loopback port 8000. It uses synthetic credentials,
+blocks OpenAI traffic and checks the installed image with a real MCP client.
+No build step needs credentials. The Dockerfile pins Python and uv by image
+index digest, installs locked runtime wheels, builds the application offline
+and verifies the [versioned data release](https://github.com/st3fan/cwe-mcp/releases/tag/data-cwe-5.1-r1).
+The runtime keeps [notices](NOTICES.txt) and the verified data, without uv,
+the archive, test harness or development dependencies.
+
+To supply the same archive locally, place only `cwe-5.1-r1.tar` in a directory
+and add `--build-context cwe-data=/absolute/path/to/directory` to `docker build`.
+Both paths enforce the same pin. Refresh the versioned URL and filenames in
+the Dockerfile when changing data revisions.
 
 `cwe-5.1-r1.tar` freezes the catalog and both search indexes for image builds.
 The [SHA-256 pin](bundle.sha256) is part of the source tree. Keep the archive
@@ -71,6 +92,7 @@ the catalog manifest, ordered rows and model. No user reports are inputs.
   data revision. Compare two clean assemblies, review the notices and digests,
   and update the provenance and pin together. Test installation from that pin.
 - Obtain separate approval for the exact tag, source commit and asset. Use a
-  dedicated GitHub Release (revision 1: `data-cwe-5.1-r1`) with `--latest=false`.
+  dedicated GitHub Release (revision 1: `data-cwe-5.1-r1`) with
+  `--prerelease --latest=false` to keep data out of the application channel.
   Download the versioned asset afresh and verify it with `install` before using
   it in image builds. Never replace a published asset or use a latest URL.
