@@ -20,6 +20,7 @@ from pydantic import (
 )
 
 from .catalog import Catalog, Text, Weakness
+from .index import fields
 
 type Split = Literal["development", "held_out"]
 type Challenge = Literal[
@@ -194,9 +195,13 @@ def load_dataset(directory: Path) -> tuple[Metadata, list[tuple[Case, Answer]]]:
 
 def _catalog_text(catalog: Catalog) -> Iterator[tuple[str, str]]:
     for entry in catalog.entries.values():
+        source = f"CWE-{entry.id}"
+        parts = fields(entry)
+        yield f"{source}:index:row", "\n".join(parts)
+        for position, field_text in enumerate(parts, 1):
+            yield f"{source}:index:{position}", field_text
         if not isinstance(entry, Weakness):
             continue
-        source = f"CWE-{entry.id}"
         yield f"{source}:description", entry.description
         if entry.extended_description:
             yield f"{source}:extended", entry.extended_description

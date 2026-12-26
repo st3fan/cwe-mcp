@@ -76,14 +76,57 @@ The checker compares each wording and context across splits and against weakness
 descriptions, extended descriptions, observed examples and demonstrative examples.
 It normalizes Unicode and case, ignores punctuation, and flags identical fields
 or eight consecutive matching words. Sources identify the other input or the
-catalog entry, field and one-based example number. This screen can miss semantic
-duplicates. Repeat it against the actual indexed text before the final comparison.
+catalog entry, field and one-based example number. `index:N` identifies the
+one-based normalized field in `fields-v1`, including names and short aliases.
+`index:row` checks the joined text, including across field boundaries. These
+checks cover all entry types and run directly from the catalog without building
+an index. They can miss semantic duplicates. The checker, both collectors and
+the scorer use the same matches and review revisions.
 
 `counts` groups families by split and challenge. `overlap` counts flagged
 families independently of review status. Only current approvals with no matches
 are `eligible` for the clean set. A match excludes the entire family on each
 side, even after approval. Count each excluded family once. Missing or malformed
 files and invalid mappings fail the check; zero eligible families is valid.
+
+## Compare retrieval methods
+
+Run `uv run --offline cwe-mcp eval retrieval` to preview the selection and
+cost. The comparison uses every clean, approved development wording once.
+With no eligible families it plans zero requests and refuses live collection.
+Otherwise it adds two fixed controls, “Orchid gardening tips” and “zxqvtyzz”.
+Keep these separate from the reviewed insufficient-evidence cases.
+
+Use the [embedding settings](../README.md#preview-a-hybrid-index) and a verified
+hybrid directory. Check the plan against your limits: the full development
+set needs 77 requests before retries, more than the default 50. Get separate
+approval for the selection, pricing and limits before adding `--live`. Live
+collection sends each normalized wording with its optional context, or one
+control, to OpenAI for embedding. It sends no keys from the dataset, labels,
+review notes or held-out cases. There are no reasoning calls. Capture the JSON
+on stdout; nonzero exit indicates failure or incomplete results.
+
+Compare `results` at 5, 10 and 20. Each method ranks once to 20, then uses
+prefixes. `latency_ms` includes the shared embedding time for each method
+that needs it. `standalone_estimated_usd` estimates each method alone. Count
+`shared_embedding` once for the run, including reservations for unknown usage.
+Case diagnostics show candidate IDs, ranks, sources and traversal paths.
+
+Quality metrics average wordings within families, then families equally.
+On answerable slots, `primary_recall` counts any primary, `mrr` uses its
+first reciprocal rank and `group_coverage` includes each independent ID.
+Missing slots and provider failures score zero. Paraphrase agreement compares
+candidate sets, counting incomplete pairs only in the planned denominator.
+Control counts separate empty lists, spurious matches, failures and missing
+slots. Related candidates for an insufficient report do not imply that a
+classifier should recommend them.
+
+`expansion` reports correct IDs added and displaced versus hybrid, plus
+separate fractions of required groups gained and lost on comparable slots.
+Swapping two acceptable primaries does not change group coverage. Check both
+directions before selecting the smallest pool and simplest ranking supported
+by recall, latency and cost. Freeze that choice before comparing on held-out
+cases. Simulated tests provide no benchmark evidence.
 
 ## Collect a direct baseline
 

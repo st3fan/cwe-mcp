@@ -190,7 +190,7 @@ class Metric:
         }
 
 
-def _coverage(key: Answer, ids: Iterable[int]) -> float:
+def coverage(key: Answer, ids: Iterable[int]) -> float:
     found = set(ids)
     primary = bool(found.intersection(key.primary))
     return (primary + len(found.intersection(key.coexisting))) / (
@@ -241,12 +241,12 @@ def _score_answer(
     metrics["unnecessary_abstention"].add(fid, abstained)
     metrics["top_1"].add(fid, primary in key.primary)
     metrics["mrr"].add(fid, reciprocal)
-    metrics["recall_at_3"].add(fid, _coverage(key, distinct[:3]))
-    metrics["recall_at_5"].add(fid, _coverage(key, distinct[:5]))
+    metrics["recall_at_3"].add(fid, coverage(key, distinct[:3]))
+    metrics["recall_at_5"].add(fid, coverage(key, distinct[:5]))
     metrics["too_broad"].add(fid, primary in key.too_broad)
     metrics["too_specific"].add(fid, primary in key.too_specific)
     if candidates is not None:
-        metrics["candidate_recall"].add(fid, _coverage(key, candidates))
+        metrics["candidate_recall"].add(fid, coverage(key, candidates))
     if key.coexisting:
         identified = set(choices.coexisting if choices else ())
         metrics["coexisting_recall"].add(
