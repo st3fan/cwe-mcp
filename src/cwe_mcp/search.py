@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Literal
 
 import numpy as np
@@ -97,14 +98,24 @@ def _order(
 ) -> list[int]:
     scores = {}
     for i, positions in ranks.items():
+        # Equal reciprocal sums must reach the numeric ID tie-break exactly.
         score = sum(
-            1 / (60 + rank) for rank in positions.values() if rank <= 50 or i in paths
+            Fraction(1, 60 + rank)
+            for rank in positions.values()
+            if rank <= 50 or i in paths
         )
         if score:
-            scores[i] = score * (1.25 if i in paths else 1)
+            scores[i] = score * Fraction(5, 4) if i in paths else score
     return sorted(exact) + sorted(
         scores.keys() - exact.keys(), key=lambda i: (-scores[i], i)
     )
+
+
+def _validate_options(mode: Mode, limit: int) -> None:
+    if mode not in ("keyword", "semantic", "hybrid", "expanded"):
+        raise SearchError("Unsupported search mode.")
+    if not 1 <= limit <= 50:
+        raise SearchError("Expected a result limit between 1 and 50.")
 
 
 def rank(
@@ -117,8 +128,7 @@ def rank(
     vector: NDArray[np.float32] | None = None,
 ) -> Results:
     """Rank one query with an optional precomputed embedding shared across methods."""
-    if not 1 <= limit <= 50:
-        raise SearchError("Expected a result limit between 1 and 50.")
+    _validate_options(mode, limit)
     catalog = collection.catalog
     text = query.text.casefold()
     exact: dict[int, str] = {}
@@ -218,10 +228,9 @@ async def search(
     candidates: bool = False,
 ) -> Results:
     query = Query.parse(raw)
-    if not 1 <= limit <= 50:
-        raise SearchError("Expected a result limit between 1 and 50.")
+    _validate_options(mode, limit)
     vector = None
-    if mode != "keyword" and query.needs_vector:
+    if mode in ("semantic", "hybrid", "expanded") and query.needs_vector:
         from .embeddings import Settings, session
 
         if collection.vectors is None:
