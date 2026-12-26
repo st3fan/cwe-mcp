@@ -152,6 +152,9 @@ overwrites a different release directory. If a build fails, keep the old data,
 build into a fresh root and verify lookup there before switching over.
 Keep downloaded and generated files out of Git.
 
+Maintainers can [assemble and verify the distribution bundle](distribution/README.md)
+offline from a catalog and its matching hybrid index.
+
 ## Search the catalog offline
 
 After installing the catalog, build once and pipe a query to the CLI:
@@ -361,7 +364,7 @@ uv lock --check
 uv sync --locked
 uv run ruff format --check .
 uv run ruff check .
-uv run mypy src tests
+uv run mypy src tests distribution
 uv run pytest
 uv build
 ```
