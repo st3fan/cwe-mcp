@@ -64,10 +64,17 @@ def tools(classifier: Classifier) -> FastMCP:
     embedding = classifier.embedding
     embedding.require_live()
     reserve = embedding.cost(MAX_QUERY_BYTES)
-    if reserve is None or not embedding.max_usd or reserve > embedding.max_usd:
+    if embedding.provider == "openai" and (
+        reserve is None or not embedding.max_usd or reserve > embedding.max_usd
+    ):
         raise SearchError("Embedding budget must cover one 4096-byte query.")
-    if classifier.settings.reserve > classifier.settings.max_usd:
+    if (
+        classifier.settings.max_usd is not None
+        and classifier.settings.reserve > classifier.settings.max_usd
+    ):
         raise ClassificationError("limit_reached")
+    destination = embedding.destination
+    processing = "paid embedding" if embedding.provider == "openai" else "embedding"
     server = FastMCP(
         "cwe-mcp",
         middleware=[ToolBoundary(Limits().tool_concurrency)],
@@ -87,13 +94,14 @@ def tools(classifier: Classifier) -> FastMCP:
             raise ToolError(f"Unknown CWE identifier in release {catalog.version}.")
         return result
 
-    @server.tool
+    @server.tool(
+        description=f"Find ranked catalog entries, including entries excluded from mapping. Keyword search stays local. Only choose semantic or hybrid with permission to send the query to {destination} for {processing}. Use at most 4096 UTF-8 bytes."
+    )
     async def search_cwe(
         query: str,
         mode: Literal["keyword", "semantic", "hybrid"] = "keyword",
         limit: Annotated[int, Field(ge=1, le=50)] = 10,
     ) -> Results:
-        """Find ranked catalog entries, including entries excluded from mapping. Keyword search stays local. Only choose semantic or hybrid with permission to send the query to OpenAI for paid embedding. Use at most 4096 UTF-8 bytes."""
         try:
             if mode == "keyword" or not Query.parse(query).needs_vector:
                 return await search(collection, query, limit, mode)
@@ -107,17 +115,19 @@ def tools(classifier: Classifier) -> FastMCP:
             raise ToolError(str(exc)) from None
 
     # Keep the union of object results at the root, as in the CLI.
-    @server.tool(output_schema={"type": "object", **TypeAdapter(Result).json_schema()})
+    @server.tool(
+        output_schema={"type": "object", **TypeAdapter(Result).json_schema()},
+        description=f"Map a reported vulnerability to ranked CWEs or return abstained or no_candidates. Set live to true only with permission to send the report and catalog evidence to {destination} for {processing} and reasoning. Use at most 4096 UTF-8 bytes including the newline before optional context.",
+    )
     async def classify_vulnerability(
         description: str,
         # Pydantic accepts 1 for Literal[True], even in strict mode.
         live: Annotated[bool, Field(strict=True, json_schema_extra={"const": True})],
         context: str | None = None,
     ) -> Result:
-        """Map a reported vulnerability to ranked CWEs or return abstained or no_candidates. Set live to true only with permission to send the report and catalog evidence to OpenAI for paid embedding and reasoning. Use at most 4096 UTF-8 bytes including the newline before optional context."""
         if live is not True:
             raise ToolError(
-                "Classification requires live: true to allow paid OpenAI calls."
+                f"Classification requires live: true to send data to {destination}."
             )
         try:
             report = Report(description=description, context=context)

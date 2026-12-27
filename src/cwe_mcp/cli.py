@@ -126,13 +126,19 @@ def serve() -> None:
     logging.disable(logging.CRITICAL)
     from .classification import ClassificationError
     from .classifier import Classifier
+    from .embeddings import Settings as EmbeddingSettings
     from .index import Collection, Corpus, SearchError
 
     try:
         from .server import run_stdio, tools
 
         classifier = Classifier(
-            Collection.read(Corpus.read(release), directory, require_vectors=True)
+            Collection.read(
+                Corpus.read(release),
+                directory,
+                require_vectors=True,
+                profile=EmbeddingSettings.read(),
+            )
         )
         server = tools(classifier)
         if transport == "http":
@@ -182,7 +188,10 @@ def build_index(
     mode: Literal["keyword", "hybrid"] = "keyword",
     live: Annotated[
         bool,
-        typer.Option("--live", help="Send catalog rows to OpenAI and incur charges."),
+        typer.Option(
+            "--live",
+            help="Send catalog rows to the selected provider (OpenAI by default, charges apply; oMLX when configured).",
+        ),
     ] = False,
 ) -> None:
     """Build an immutable index from an installed catalog."""
@@ -214,11 +223,12 @@ def search(
     mode: Annotated[
         Literal["keyword", "semantic", "hybrid"],
         typer.Option(
-            help="Semantic and hybrid send query text to OpenAI and incur charges."
+            help="Semantic and hybrid send queries to the selected provider (OpenAI by default, charges apply; oMLX when configured)."
         ),
     ] = "keyword",
 ) -> None:
     """Read a UTF-8 query from stdin. Keyword search stays offline."""
+    from .embeddings import Settings as EmbeddingSettings
     from .index import Collection, Corpus, SearchError
     from .search import MAX_QUERY_BYTES
     from .search import search as rank
@@ -227,7 +237,14 @@ def search(
     try:
         query = sys.stdin.buffer.read(MAX_QUERY_BYTES + 1).decode()
         result = asyncio.run(
-            rank(Collection.read(Corpus.read(release), directory), query, limit, mode)
+            rank(
+                Collection.read(
+                    Corpus.read(release), directory, profile=EmbeddingSettings.read()
+                ),
+                query,
+                limit,
+                mode,
+            )
         )
     except UnicodeDecodeError:
         typer.echo("Expected UTF-8 input.", err=True)
@@ -244,18 +261,25 @@ def classify(
         bool,
         typer.Option(
             "--live",
-            help="Send the report to OpenAI for embedding and reasoning. Charges apply.",
+            help="Send the report to the selected provider for embedding and reasoning (OpenAI by default, charges apply; oMLX when configured).",
         ),
     ] = False,
     version: str = RELEASE.version,
 ) -> None:
     """Classify one JSON report from stdin (description and optional context)."""
     if not live:
+        from .provider import Provider
+
+        try:
+            destination = Provider().destination
+        except ValidationError:
+            raise typer.BadParameter("Check the inference provider settings.") from None
         raise typer.BadParameter(
-            "Classification sends data to OpenAI. Pass --live to consent."
+            f"Classification sends data to {destination}. Pass --live to consent."
         )
     from .classification import ClassificationError, Report
     from .classifier import Classifier
+    from .embeddings import Settings as EmbeddingSettings
     from .index import Collection, Corpus, SearchError
 
     envelope_limit = 32 * 1024
@@ -273,7 +297,10 @@ def classify(
     release, directory = _index_paths(version)
     try:
         collection = Collection.read(
-            Corpus.read(release), directory, require_vectors=True
+            Corpus.read(release),
+            directory,
+            require_vectors=True,
+            profile=EmbeddingSettings.read(),
         )
         result = asyncio.run(Classifier(collection).classify(report))
     except CatalogError, SearchError:

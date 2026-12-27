@@ -19,7 +19,7 @@ async def retrieve(
     query = Query.parse(report.query)
     try:
         vector = (
-            (await provider.embed((query.text,)))[0] if query.needs_vector else None
+            await provider.query(collection, query.text) if query.needs_vector else None
         )
         results = rank(collection, query, "hybrid", 10, candidates=True, vector=vector)
     except embeddings.EmbeddingLimit:

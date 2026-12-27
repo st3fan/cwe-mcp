@@ -136,6 +136,8 @@ async def evaluate(
     dataset: Path, corpus: Corpus, directory: Path, live: bool
 ) -> dict[str, object]:
     settings = Settings.read()
+    if settings.provider != "openai":
+        raise SearchError("Evaluation requires the OpenAI provider.")
     metadata, assessments = assess_dataset(dataset, corpus.catalog)
     development = [a for a in assessments if a.case.split == "development"]
     families = [a for a in development if a.eligible]

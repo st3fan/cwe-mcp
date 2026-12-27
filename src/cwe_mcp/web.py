@@ -67,6 +67,7 @@ class WebPage:
                     nonce=nonce,
                     art=self.art,
                     limit=MAX_QUERY_BYTES,
+                    destination=self.access.classifier.embedding.destination,
                     version=self.access.classifier.collection.catalog.version,
                 )
             )

@@ -17,6 +17,7 @@ from .catalog import Catalog
 from .classification import ClassificationError, Report
 from .classifier import grounded_input, retrieve
 from .evaluation import DatasetError, Split, assess_dataset
+from .provider import Provider
 from .scoring import (
     Attempt,
     Collection,
@@ -72,6 +73,8 @@ async def collect(
     hybrid: tuple[index.Corpus, Path] | None,
 ) -> dict[str, object]:
     try:
+        if Provider().provider != "openai":
+            raise DatasetError("Evaluation requires the OpenAI provider.")
         settings = EvaluationSettings()
     except ValidationError:
         raise DatasetError("Invalid CWE_MCP_BASELINE_ settings.") from None

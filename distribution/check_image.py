@@ -83,7 +83,26 @@ def composed(env: dict[str, str], *, simulated: bool = False) -> Iterator[str]:
     command = COMPOSE + (
         ["-f", "distribution/compose.simulated.yaml"] if simulated else []
     )
+    local = "OMLX_API_KEY" in env
+    if local:
+        command += ["-f", "compose.omlx.yaml"]
     try:
+        if local:
+            docker(
+                *command,
+                "run",
+                "--rm",
+                "-T",
+                "cwe-mcp",
+                "index",
+                "build",
+                "--version",
+                "5.1",
+                "--mode",
+                "hybrid",
+                "--live",
+                env=env | {"CWE_MCP_INDEX_ACCESS": "rw"},
+            )
         docker(
             *command,
             "up",
@@ -108,7 +127,7 @@ def composed(env: dict[str, str], *, simulated: bool = False) -> Iterator[str]:
         try:
             docker(*command, "logs", env=env)
         finally:
-            docker(*command, "down", env=env)
+            docker(*command, "down", "--volumes", env=env)
 
 
 @contextmanager
@@ -185,12 +204,12 @@ async def check_http() -> None:
             assert response.status_code == 200 and response.text == "ready"
 
 
-async def check_web() -> None:
+async def check_web(destination: str = "OpenAI") -> None:
     async with httpx.AsyncClient(base_url=URL, trust_env=False) as http:
         page = await http.get("/")
         assert (
             page.status_code == 200
-            and "OpenAI" in page.text
+            and destination in page.text
             and "private-" not in page.text
         )
         for auth in ({}, {"Authorization": "Bearer wrong"}):
@@ -225,11 +244,39 @@ async def check_stdio() -> None:
         await lookup(client)
 
 
-async def check_tools(*, simulated: bool = False) -> None:
-    async with Client(URL + "/mcp", auth=BearerAuth(TOKEN)) as client:
+async def check_tools(
+    *, simulated: bool = False, stdio_container: str | None = None
+) -> None:
+    connection = Client(URL + "/mcp", auth=BearerAuth(TOKEN))
+    if stdio_container:
+        connection = Client(
+            StdioServerParameters(
+                command="docker",
+                args=[
+                    "exec",
+                    "-i",
+                    "-e",
+                    "CWE_MCP_TRANSPORT=stdio",
+                    stdio_container,
+                    "python",
+                    "/simulated.py",
+                    "serve",
+                ],
+            ),
+            read_timeout_seconds=30,
+        )
+    async with connection as client:
         await lookup(client)
         if not simulated:
             return
+        if stdio_container:
+            for tool in (await client.list_tools()).tools:
+                if tool.name != "get_cwe":
+                    assert (
+                        tool.description
+                        and "oMLX" in tool.description
+                        and "OpenAI" not in tool.description
+                    )
         for mode, expected in [
             ("keyword", [(23, ["keyword"]), (59, ["keyword"])]),
             ("hybrid", [(23, ["keyword"]), (532, ["semantic"])]),
@@ -323,3 +370,26 @@ if __name__ == "__main__":
         pass
     asyncio.run(check_stdio())
     check_launch()
+    with composed(
+        SECRETS
+        | {
+            "OMLX_API_KEY": "private-local-marker",
+            "OMLX_BASE_URL": "http://host.docker.internal:8001/v1",
+            "CWE_MCP_EMBEDDING_MODEL": "Mac/embed",
+            "CWE_MCP_EMBEDDING_REVISION": "test-r1",
+            "CWE_MCP_REASONING_MODEL": "Mac/chat",
+            "CWE_MCP_WEB_ENABLED": "true",
+            "CWE_MCP_WEB_MAX_PER_DAY": "1",
+        },
+        simulated=True,
+    ) as container:
+        docker(
+            "exec",
+            container,
+            "sh",
+            "-ec",
+            "test ! -w /index && test -r /index/5.1/vectors.f32",
+        )
+        asyncio.run(check_web("oMLX"))
+        asyncio.run(check_tools(simulated=True))
+        asyncio.run(check_tools(simulated=True, stdio_container=container))
