@@ -193,7 +193,7 @@ async def check_http() -> None:
             assert response.status_code == 200 and response.text == "ready"
 
 
-async def check_web(destination: str = "OpenAI") -> None:
+async def check_web(container: str, destination: str = "OpenAI") -> None:
     async with httpx.AsyncClient(base_url=URL, trust_env=False) as http:
         page = await http.get("/")
         assert (
@@ -208,8 +208,13 @@ async def check_web(destination: str = "OpenAI") -> None:
         answer = await http.post("/", data={"description": REPORT})
         assert answer.status_code == 200 and "private-" not in answer.text
         assert answer.text.index("CWE-532:") < answer.text.index("CWE-779:")
+        failed = await http.post("/", data={"description": REPORT + " private-failure"})
+        assert failed.status_code == 502 and not failed.content
         limited = await http.post("/", data={"description": REPORT})
         assert limited.status_code == 429 and int(limited.headers["Retry-After"]) > 600
+        assert (
+            docker("logs", container) == "Web classification failed: provider_failure."
+        )
 
 
 async def check_stdio(env: dict[str, str]) -> None:
@@ -319,10 +324,10 @@ def check_launch() -> None:
         docker(*COMPOSE, "down")
     for launch in (composed, running):
         with launch(
-            SECRETS | {"CWE_MCP_WEB_ENABLED": "true", "CWE_MCP_WEB_MAX_PER_DAY": "1"},
+            SECRETS | {"CWE_MCP_WEB_ENABLED": "true", "CWE_MCP_WEB_MAX_PER_DAY": "2"},
             simulated=True,
-        ):
-            asyncio.run(check_web())
+        ) as container:
+            asyncio.run(check_web(container))
             # Exhausting anonymous quota must not disable paid MCP tools.
             asyncio.run(check_tools(simulated=True))
         with launch(SECRETS) as container:
@@ -377,7 +382,7 @@ def check_image() -> None:
         "CWE_MCP_EMBEDDING_REVISION": "test-r1",
         "CWE_MCP_REASONING_MODEL": "Mac/chat",
         "CWE_MCP_WEB_ENABLED": "true",
-        "CWE_MCP_WEB_MAX_PER_DAY": "1",
+        "CWE_MCP_WEB_MAX_PER_DAY": "2",
     }
     with composed(SECRETS | local, simulated=True) as container:
         docker(
@@ -404,7 +409,7 @@ def check_image() -> None:
             "--live",
         )
         assert json.loads(manual)["requests"] == 48
-        asyncio.run(check_web("oMLX"))
+        asyncio.run(check_web(container, "oMLX"))
         asyncio.run(check_tools(simulated=True))
         asyncio.run(check_tools(simulated=True, stdio_container=container))
     asyncio.run(check_stdio(local))

@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import sys
 from base64 import b64encode
 from pathlib import Path
 from secrets import token_urlsafe
@@ -19,6 +20,16 @@ from .web_limits import AnonymousAccess, RateLimited, WebSettings
 
 MAX_BODY = 16 * 1024
 TEMPLATES = Path(__file__).with_name("templates")
+FAILURE_MESSAGES = {
+    code: f"Web classification failed: {code}."
+    for code in (
+        "retrieval_failure",
+        "provider_failure",
+        "invalid_output",
+        "limit_reached",
+        "configuration_error",
+    )
+}
 
 
 async def read_report(request: Request) -> Report:
@@ -124,7 +135,14 @@ class WebPage:
                     status_code=429, headers={"Retry-After": str(exc.retry_after)}
                 )
             except ClassificationError as exc:
-                return Response(status_code=503 if exc.code == "busy" else 502)
+                if exc.code == "busy":
+                    return Response(status_code=503)
+                # Serve disables general logging. Never print exception text or request data.
+                message = FAILURE_MESSAGES.get(
+                    exc.code, "Web classification failed: unknown."
+                )
+                print(message, file=sys.stderr)
+                return Response(status_code=502)
             finally:
                 group.cancel_scope.cancel()
         return Response(status_code=408)

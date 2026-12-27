@@ -263,7 +263,14 @@ def web_enabled() -> bool:
 
 
 @pytest.fixture
-def endpoint(environment: dict[str, str], web_enabled: bool) -> Iterator[str]:
+def expected_stderr() -> list[bytes]:
+    return []
+
+
+@pytest.fixture
+def endpoint(
+    environment: dict[str, str], web_enabled: bool, expected_stderr: list[bytes]
+) -> Iterator[str]:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -299,7 +306,7 @@ def endpoint(environment: dict[str, str], web_enabled: bool) -> Iterator[str]:
         finally:
             proc.terminate()
             stdout, stderr = proc.communicate(timeout=10)
-            assert not stdout and b"private" not in stderr, stderr
+            assert not stdout and stderr.splitlines() == expected_stderr, stderr
 
 
 @pytest.mark.parametrize(
@@ -396,7 +403,9 @@ def test_http(endpoint: str, tmp_path: Path, web_enabled: bool) -> None:
     asyncio.run(exercise())
 
 
-def test_public_form(endpoint: str, tmp_path: Path) -> None:
+def test_public_form(
+    endpoint: str, tmp_path: Path, expected_stderr: list[bytes]
+) -> None:
     calls = tmp_path / "calls"
     origin = ("Origin", endpoint)
     with httpx.Client(base_url=endpoint, trust_env=False) as http:
@@ -459,6 +468,7 @@ def test_public_form(endpoint: str, tmp_path: Path) -> None:
             assert response.status_code == 200 and expected in response.text
         failed = http.post("/", data={"description": "private failure"})
         assert failed.status_code == 502 and not failed.content
+        expected_stderr.append(b"Web classification failed: retrieval_failure.")
         before = calls.read_bytes()
         limited = http.post("/", data={"description": "private"})
         assert (
@@ -466,6 +476,20 @@ def test_public_form(endpoint: str, tmp_path: Path) -> None:
             and 0 < int(limited.headers["Retry-After"]) <= 600
         )
         assert calls.read_bytes() == before
+
+
+def test_web_reasoning_failures(endpoint: str, expected_stderr: list[bytes]) -> None:
+    with httpx.Client(
+        base_url=endpoint, headers={"Origin": endpoint}, trust_env=False
+    ) as http:
+        for description, category in [
+            ("private reasoning failure", "provider_failure"),
+            ("private invalid", "invalid_output"),
+            ("private over budget", "limit_reached"),
+        ]:
+            failed = http.post("/", data={"description": description})
+            assert failed.status_code == 502 and not failed.content
+            expected_stderr.append(f"Web classification failed: {category}.".encode())
 
 
 def test_web_disconnect_frees_shared_capacity(endpoint: str, tmp_path: Path) -> None:
