@@ -8,7 +8,7 @@
 
 ## Packaging and deployment
 
-- Distribute one Docker image through GitHub Container Registry. Support `docker run` and use Docker Compose for self-hosted deployments. With credentials supplied, the default OpenAI deployment must run without volume mounts, a setup job or additional local services. Opt-in oMLX deployments use an operator-managed inference server and a matching, separately built index mounted read-only.
+- Distribute one Docker image through GitHub Container Registry. Support `docker run` and Docker Compose with a persistent index volume. Both providers support one-command Compose startup without a setup job. Opt-in oMLX deployments use an operator-managed inference server.
 - Read runtime settings and secrets exclusively from environment variables. Do not read application configuration files, commit secrets or bake credentials into images.
 - Keep request handling stateless. Do not persist submissions or classification histories. Use ordinary files for catalog data and indexes. Avoid databases, vector stores, brokers, distributed queues and Kubernetes.
 
@@ -23,7 +23,7 @@
 ## Catalog and retrieval
 
 - Use [MITRE's versioned CWE XML](https://cwe.mitre.org/data/downloads.html) as the source of truth. Parse XML defensively with the Python standard library. Preserve mapping guidance, taxonomy relationships and the context needed to distinguish weaknesses. Include MITRE's copyright designation and [license](https://cwe.mitre.org/about/termsofuse.html) with distributed copies.
-- Reproducibly build the catalog and both indexes for a specified CWE version. Ship them read-only in the image. Never download the catalog or rebuild indexes at startup or during requests. Use JSON or JSON Lines for records and metadata, and NumPy arrays without pickle for vectors.
+- Ship the verified versioned catalog and a reproducible keyword index read-only in the image. Never download the catalog at startup. Generate embeddings from public catalog rows with the selected provider only on explicit build or startup opt-in. Bound build spend separately, serialize builds and publish verified indexes atomically. Reuse matching indexes offline, including on read-only volumes. Never build on a health check or request. Use JSON or JSON Lines for records and metadata, and NumPy arrays without pickle for vectors.
 - Record the source, catalog version, artifact format, embedding model and vector dimensions. Reject incompatible artifacts. Changing the embedding model requires a matching index, even if dimensions are unchanged.
 - Combine BM25 keyword search via `bm25s`, semantic retrieval and deterministic taxonomy traversal. Use exhaustive NumPy vector similarity: the catalog is small enough to avoid a separate indexing service.
 

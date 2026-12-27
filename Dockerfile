@@ -2,7 +2,7 @@ FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS python
 
 # A named build context can supply the same archive locally. Both paths use
-# the pin in the checkout and the application's full collection verifier.
+# the pin in the checkout and build the keyword index offline.
 FROM scratch AS cwe-data
 ADD https://github.com/st3fan/cwe-mcp/releases/download/data-cwe-5.1-r1/cwe-5.1-r1.tar /cwe-5.1-r1.tar
 
@@ -26,10 +26,11 @@ RUN mkdir /index && chown 10001:10001 /index
 ENV PATH="/opt/cwe-mcp/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     CWE_MCP_CATALOG_DIR=/opt/cwe-mcp/data \
+    CWE_MCP_INDEX_CACHE_DIR=/index \
     CWE_MCP_TRANSPORT=http \
     CWE_MCP_HTTP_HOST=0.0.0.0
 USER 10001:10001
 EXPOSE 8000
-HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 CMD ["python", "healthcheck.py"]
+HEALTHCHECK --interval=15s --timeout=3s --start-period=6m --retries=3 CMD ["python", "healthcheck.py"]
 ENTRYPOINT ["python", "entrypoint.py"]
 CMD ["serve"]

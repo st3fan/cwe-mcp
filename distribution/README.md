@@ -11,10 +11,9 @@ uv run --locked python distribution/check_image.py
 The last command needs Docker Compose and a free loopback port 8000. It checks
 both launch methods with synthetic credentials and an MCP client. First it tests
 the unmodified image. For inference, the test mounts a simulated transport
-read-only and maps the OpenAI hostname to loopback. The OpenAI fixture uses the
-bundled CWE-532 vector. The [oMLX configuration](../ABOUT.md#run-with-omlx)
-builds a separate index with synthetic vectors in a disposable volume, then
-serves it read-only. The harness checks search and classification over HTTP and
+read-only and maps the OpenAI hostname to loopback. Both providers build
+synthetic indexes in one disposable volume and restart without networking
+on read-only mounts. The harness checks search and classification over HTTP and
 stdio and submits a synthetic report through the opt-in page. Neither provider
 receives live requests. The test transport is never copied into the image.
 
@@ -29,7 +28,9 @@ and add `--build-context cwe-data=/absolute/path/to/directory` to `docker build`
 Both paths enforce the same pin. Refresh the versioned URL and filenames in
 the Dockerfile when changing data revisions.
 
-`cwe-5.1-r1.tar` freezes the catalog and both search indexes for image builds.
+The build reads only the catalog from `cwe-5.1-r1.tar` and generates BM25
+offline. The runtime image contains no embeddings. Future bundles need only
+the four catalog files.
 The [SHA-256 pin](bundle.sha256) is part of the source tree. Keep the archive
 and generated data out of Git. Installing or repacking requires neither an API
 key nor a network connection after [source setup](../DEVELOPING.md#install-from-source).
@@ -64,14 +65,28 @@ package visibility or deploy the image.
 
 The [Compose example](../compose.yaml) defaults to `ghcr.io/st3fan/cwe-mcp:latest`.
 It also accepts a local build or a full GHCR reference via `CWE_MCP_IMAGE`.
+Until a stable release includes startup indexing, select the matching `develop`
+image or build locally. **Before upgrading from 0.1.0**, save your old image
+digest, Compose files and volume names. Choose one migration path:
+
+- For OpenAI or a fresh oMLX installation, add a persistent volume at `/index`
+  and [opt in to initialization or prebuild](../ABOUT.md#catalog-index-cache).
+  The new image no longer includes OpenAI vectors. Without a matching index
+  and with initialization disabled, the server exits without making calls.
+- To reuse a compatible oMLX volume without rebuilding, retain the old Compose
+  files, project name, read-only `omlx-index:/index:ro` mount, provider settings
+  and `CWE_MCP_INDEX_DIR=/index/5.1`. Leave startup builds disabled. This exact
+  path overrides cache selection. With `docker run`, mount the actual old volume
+  at `/index:ro` and set the same variable. To switch to automatic profile
+  selection, unset the exact path and start with a fresh cache volume.
+
 For deployments, record the known-good multi-platform digest and use
 `ghcr.io/st3fan/cwe-mcp@sha256:…` with the full digest. To upgrade, set the new
 reference, run `docker compose pull` and `docker compose up -d --wait`, then
 repeat the [authenticated lookup](../ABOUT.md#run-with-docker). To roll back,
-restore the previous reference and repeat. With `docker run`, pull the chosen
-digest, stop the old container and recreate it. The default data travels with
-the image. For oMLX, keep the matching index volume and model revision for
-rollback. A new catalog or embedding profile needs a separate index build.
+restore the previous reference, Compose files, volume and model revision and
+repeat. With `docker run`, pull the chosen digest, stop the old container and
+recreate it with the old settings. Do not remove volumes needed for rollback.
 
 ## Before announcing a public image
 
@@ -81,26 +96,27 @@ rollback. A new catalog or embedding profile needs a separate index build.
    reference with `docker buildx imagetools inspect "$CWE_MCP_IMAGE"`. Record
    the index digest and compare both Linux platform digests with the tested
    AMD64 and ARM64 builds. Pull anonymously on each platform.
-3. Run the [OpenAI quick start](../README.md#openai) using that image and
-   only the two credentials. Confirm healthy startup, authenticated lookup,
+3. With separate approval for build charges, run the [OpenAI quick start](../README.md#openai)
+   using that image. Confirm healthy startup, offline restart, authenticated lookup,
    anonymous denial and shutdown. Do not announce availability until these pass.
 
-## Verify and reproduce the archive
+## Verify the archive and prepare a catalog-only revision
 
 From the repository root, put the reviewed archive in a working directory
 outside the checkout. Set `work` to that directory. Use fresh output paths:
 
 ```sh
 .venv/bin/python distribution/bundle.py install "$work/cwe-5.1-r1.tar" "$work/data"
-.venv/bin/python distribution/bundle.py pack \
-  "$work/data/5.1" "$work/data/indexes/5.1" "$work/repacked.tar"
-cmp "$work/cwe-5.1-r1.tar" "$work/repacked.tar"
+.venv/bin/python distribution/bundle.py pack "$work/data/5.1" "$work/first.tar"
+.venv/bin/python distribution/bundle.py pack "$work/data/5.1" "$work/second.tar"
+cmp "$work/first.tar" "$work/second.tar"
 ```
 
-`install` checks the pin before reading the tar, accepts only the seven expected
-regular files in order and checks both manifests before moving the staged data
-into place. `pack` also accepts the original catalog version directory and hybrid
-index directory. It verifies them, normalizes USTAR headers (UID, GID and time
+`install` checks the pin before reading the tar, extracts four regular catalog
+files in order and rejects extra members. Only for the exact revision 1 digest
+does it ignore the three trailing legacy index files. It verifies the catalog,
+builds and verifies the keyword index, then publishes the staged data.
+`pack` takes the catalog version directory, normalizes USTAR headers (UID, GID and time
 zero, mode 0444), checks the result by installing a temporary copy and prints
 the candidate digest. It never updates the pin.
 
@@ -136,18 +152,8 @@ the catalog manifest, ordered rows and model. No user reports are inputs.
 - Keep `5.1/CWE-TERMS.txt` with every copy. [MITRE's license](https://cwe.mitre.org/about/termsofuse.html)
   permits copying with its copyright designation and license. The project's
   [Apache-2.0 license](../LICENSE) covers the code separately.
-- The vectors are static API output for catalog search. No model weights or
-  API access are distributed. The [OpenAI Services Agreement](https://openai.com/policies/services-agreement/)
-  (§§3–4, 17) assigns output rights and restricts competing model development.
-  This index trains no model. The [Service Terms](https://openai.com/policies/service-terms/)
-  discuss distribution of API output (§1) and forbid redistribution of licensed
-  modules (§10). The project builds the index from API responses. It includes
-  no OpenAI-supplied module. The [publication policy](https://openai.com/policies/sharing-publication-policy/)
-  does not specifically address vector indexes. Confirm the generating account's
-  terms and resolve any additional restrictions before uploading.
 - For a refresh, review the [source pin](../DEVELOPING.md#catalog-integrity-and-layout)
-  and rebuild the catalog. A [new embedding run](../DEVELOPING.md#preview-a-hybrid-index)
-  costs money, requires approval and can produce different bytes. Use a new
+  and rebuild the catalog. Do not include provider outputs. Use a new
   data revision. Compare two clean assemblies, review the notices and digests,
   and update the provenance and pin together. Test installation from that pin.
 - Obtain separate approval for the exact tag, source commit and asset. Use a

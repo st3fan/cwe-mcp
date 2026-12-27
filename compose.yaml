@@ -4,12 +4,20 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     read_only: true
+    volumes:
+      - cwe-index:/index:${CWE_MCP_INDEX_ACCESS:-rw}
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
       - OPENAI_API_KEY
       - CWE_MCP_PROVIDER
       - CWE_MCP_BEARER_TOKEN
+      # On a cache miss, send the public catalog to the provider. Charges may apply.
+      - CWE_MCP_INDEX_ON_STARTUP=${CWE_MCP_INDEX_ON_STARTUP:-true}
+      - CWE_MCP_INDEX_DIR
+      - CWE_MCP_BUILD_MAX_USD
+      - CWE_MCP_BUILD_MAX_REQUESTS
+      - CWE_MCP_BUILD_MAX_SECONDS
       - CWE_MCP_HTTP_ALLOWED_HOSTS
       - CWE_MCP_HTTP_ALLOWED_ORIGINS
       - CWE_MCP_WEB_ENABLED
@@ -36,3 +44,6 @@ services:
       - CWE_MCP_REASONING_TIMEOUT_SECONDS
       - CWE_MCP_REASONING_MAX_SECONDS
       - CWE_MCP_REASONING_CONCURRENCY
+
+volumes:
+  cwe-index:

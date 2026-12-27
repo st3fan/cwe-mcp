@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from cwe_mcp.catalog_store import _publish
 from cwe_mcp.catalog_xml import parse_catalog
 from cwe_mcp.cli import app
+from cwe_mcp.embeddings import build
 from cwe_mcp.index import Collection, Corpus, SearchError, publish
 from cwe_mcp.search import Query, Traversal, rank, search
 
@@ -163,6 +164,60 @@ def test_hybrid_preview_build_reuse(
     monkeypatch.delenv("OPENAI_API_KEY")
     assert json.loads(runner.invoke(app, [*HYBRID, "--live"]).stdout)["reused"]
     assert len(embeddings) == 1
+
+
+def test_concurrent_startup_and_interrupted_build(
+    release: Path, embeddings: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    corpus = Corpus.read(release)
+    target = release.parent / "cache" / "index"
+    started = asyncio.Event()
+    respond = httpx2.AsyncHTTPTransport.handle_async_request
+
+    async def pause(
+        transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
+    ) -> httpx2.Response:
+        response = await respond(transport, request)
+        started.set()
+        await asyncio.Event().wait()
+        return response
+
+    async def exercise() -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", pause)
+            first = asyncio.create_task(build(corpus, target, live=True, startup=True))
+            await asyncio.wait_for(started.wait(), timeout=5)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        assert not target.exists()
+        with pytest.raises(SearchError, match="retry explicitly"):
+            await build(corpus, target, live=True, startup=True)
+        assert len(embeddings) == 1
+        owner, waiter = await asyncio.gather(
+            build(corpus, target, live=True),
+            build(corpus, target, live=True, startup=True),
+        )
+        assert owner["requests"] == 1 and waiter["reused"] and waiter["batches"] == 0
+        assert len(embeddings) == 2
+        Collection.read(corpus, target, require_vectors=True)
+
+    asyncio.run(exercise())
+
+
+def test_no_spend_on_bad_destination_or_build_budget(
+    release: Path, embeddings: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = release.parent / "cache"
+    monkeypatch.setenv("CWE_MCP_INDEX_CACHE_DIR", str(parent))
+    parent.touch()
+    result = runner.invoke(app, [*HYBRID, "--live"])
+    assert result.exit_code == 1 and "writable cache" in result.stderr
+    parent.unlink()
+    monkeypatch.setenv("CWE_MCP_BUILD_MAX_USD", "0.000001")
+    result = runner.invoke(app, [*HYBRID, "--live"])
+    assert result.exit_code == 1 and "limits" in result.stderr
+    assert not embeddings and not parent.exists()
 
 
 @pytest.mark.parametrize("change", ["swap", "short", "model", "nan"])

@@ -1,6 +1,7 @@
 """Explicit, bounded embedding requests. No automatic fallback or repair."""
 
 import asyncio
+import fcntl
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -8,6 +9,7 @@ from datetime import date
 from decimal import Decimal
 from itertools import batched
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import httpx2
 import numpy as np
@@ -15,6 +17,7 @@ from numpy.typing import NDArray
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI, OpenAIError, omit
 from openai.types import CreateEmbeddingResponse
 from pydantic import Field, SecretStr, ValidationError
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .index import (
     QUERY_PREFIX,
@@ -88,6 +91,13 @@ class Settings(EmbeddingProfile):
             "token_allowance_with_retries": allowance * attempts,
             "full_plan_usd": str(cost) if cost is not None else None,
         }
+
+
+class BuildLimits(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="CWE_MCP_BUILD_")
+    max_requests: int | None = Field(default=None, gt=0, le=10000)
+    max_usd: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=9)
+    max_seconds: int | None = Field(default=None, gt=0, le=3600)
 
 
 class ProviderError(SearchError):
@@ -241,8 +251,18 @@ async def session(settings: Settings) -> AsyncIterator[Session]:
         raise EmbeddingLimit("Embedding time limit reached.") from None
 
 
-async def build(corpus: Corpus, directory: Path, live: bool) -> dict[str, object]:
+async def build(
+    corpus: Corpus, directory: Path, live: bool, *, startup: bool = False
+) -> dict[str, object]:
     settings = Settings.read()
+    try:
+        settings = settings.model_copy(
+            update=BuildLimits().model_dump(exclude_none=True)
+        )
+    except ValidationError:
+        raise SearchError("Check CWE_MCP_BUILD limits.") from None
+    if startup:
+        settings.retries = 0
     reuse = directory.exists()
     if reuse:
         Collection.read(corpus, directory, require_vectors=True, profile=settings)
@@ -268,6 +288,51 @@ async def build(corpus: Corpus, directory: Path, live: bool) -> dict[str, object
         settings.max_usd and (settings.cost(allowance) or 0) > settings.max_usd
     ):
         raise SearchError("Embedding limits cannot cover the build.")
+    settings.require_live()
+    try:
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        # Keep the lock inode stable for waiters. A nonempty lock records a
+        # possibly charged attempt, even if the process was killed mid-request.
+        with directory.with_name(f".{directory.name}.lock").open("a+b") as lock:
+            async with asyncio.timeout(settings.max_seconds):
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        await asyncio.sleep(0.1)
+            if directory.exists():
+                Collection.read(
+                    corpus, directory, require_vectors=True, profile=settings
+                )
+                return report | {"reused": True, **settings.preview(0, 0)}
+            if directory.is_symlink():
+                raise SearchError("Choose a fresh index directory, not a broken link.")
+            if startup and lock.seek(0, 2):
+                raise SearchError(
+                    "Previous index build interrupted or failed. Check the provider and "
+                    "retry explicitly with index build --version 5.1 --mode hybrid --live."
+                )
+            with TemporaryDirectory(dir=directory.parent) as temporary:
+                lock.write(b"pending\n")
+                lock.flush()
+                stage = Path(temporary) / "index"
+                result = await _generate(corpus, stage, settings, batches)
+                stage.rename(directory)
+                lock.truncate(0)
+                return report | result
+    except TimeoutError:
+        raise SearchError("Timed out waiting for another index build.") from None
+    except OSError:
+        raise SearchError(
+            "Cannot stage or publish index. Check the writable cache volume."
+        ) from None
+
+
+async def _generate(
+    corpus: Corpus, directory: Path, settings: Settings, batches: list[tuple[str, ...]]
+) -> dict[str, object]:
+    local = settings.provider == "omlx"
     matrices: list[NDArray[np.float32]] = []
     async with session(settings) as provider:
         for group in batched(batches, settings.concurrency):
@@ -288,7 +353,6 @@ async def build(corpus: Corpus, directory: Path, live: bool) -> dict[str, object
             matrices[i] = matrices[i][1:]
     publish(corpus, directory, np.concatenate(matrices), profile=settings)
     return {
-        **report,
         "requests": provider.requests,
         "tokens": provider.tokens,
         "estimated_usd": None if local else str(provider.estimated_usd),

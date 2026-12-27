@@ -5,7 +5,7 @@ import os
 import sys
 from importlib.metadata import version
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 import typer
 from pydantic import Field, ValidationError, field_validator
@@ -15,6 +15,9 @@ from .catalog import parse_identifier
 from .catalog_store import RELEASE, CatalogError, build_catalog, load_catalog
 from .evaluation import DatasetError, Split, check_dataset
 from .scoring import Run, score_runs
+
+if TYPE_CHECKING:
+    from .index import Corpus
 
 app = typer.Typer(add_completion=False)
 catalog = typer.Typer(help="Build and query the local CWE catalog.")
@@ -113,7 +116,6 @@ def serve() -> None:
     transport = os.getenv("CWE_MCP_TRANSPORT", "stdio")
     if transport not in ("stdio", "http"):
         raise typer.BadParameter("Set CWE_MCP_TRANSPORT to stdio or http.")
-    release, directory = _index_paths(RELEASE.version)
     # FastMCP initializes settings, logs and tracing at import time. Keep SDK
     # diagnostics (including malformed messages) out of this dedicated process.
     os.environ.update(
@@ -127,24 +129,41 @@ def serve() -> None:
     from .classification import ClassificationError
     from .classifier import Classifier
     from .embeddings import Settings as EmbeddingSettings
-    from .index import Collection, Corpus, SearchError
+    from .embeddings import build as build_embeddings
+    from .index import Collection, SearchError
 
     try:
-        from .server import run_stdio, tools
+        from .server import run_stdio, tools, validate_startup
 
-        classifier = Classifier(
-            Collection.read(
-                Corpus.read(release),
-                directory,
-                require_vectors=True,
-                profile=EmbeddingSettings.read(),
-            )
-        )
-        server = tools(classifier)
+        profile = EmbeddingSettings.read()
+        limits = validate_startup(profile)
         if transport == "http":
-            from .server_http import run_http
+            from .server_http import HTTPSettings, run_http
+            from .web_limits import WebSettings
 
-            run_http(server, classifier)
+            http = HTTPSettings.model_validate({})
+            web = WebSettings()
+        corpus, directory = _index_paths(RELEASE.version)
+        if not directory.exists():
+            if not IndexSettings().index_on_startup:
+                raise SearchError(
+                    "Missing hybrid index. Mount a verified index, run index build "
+                    "--version 5.1 --mode hybrid --live, or set CWE_MCP_INDEX_ON_STARTUP=true "
+                    "with a persistent cache (provider charges may apply)."
+                )
+            asyncio.run(build_embeddings(corpus, directory, live=True, startup=True))
+        try:
+            collection = Collection.read(
+                corpus, directory, require_vectors=True, profile=profile
+            )
+        except SearchError:
+            raise SearchError(
+                "Cannot verify hybrid collection. Restore a matching index or use a fresh volume."
+            ) from None
+        classifier = Classifier(collection)
+        server = tools(classifier, limits)
+        if transport == "http":
+            run_http(server, classifier, http, web)
         else:
             asyncio.run(run_stdio(server))
     except CatalogError:
@@ -172,14 +191,30 @@ def serve() -> None:
 class IndexSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CWE_MCP_")
     index_dir: Path | None = None
+    index_cache_dir: Path | None = None
+    index_on_startup: bool = False
 
 
-def _index_paths(version: str) -> tuple[Path, Path]:
+def _index_paths(version: str, *, keyword: bool = False) -> tuple[Corpus, Path]:
+    from .embeddings import Settings as EmbeddingSettings
+    from .index import Corpus, Manifest, SearchError
+
     root = _catalog_root(version)
-    directory = IndexSettings().index_dir or root / "indexes" / version
+    corpus = Corpus.read(root / version)
+    try:
+        settings = IndexSettings()
+    except ValidationError:
+        raise SearchError("Check CWE_MCP_INDEX settings.") from None
+    directory = settings.index_dir or root / "indexes" / version
+    if not settings.index_dir and settings.index_cache_dir and not keyword:
+        directory = settings.index_cache_dir / Manifest.cache_key(
+            corpus, EmbeddingSettings.read()
+        )
     if not directory.is_absolute():
-        raise typer.BadParameter("Set CWE_MCP_INDEX_DIR to an absolute directory.")
-    return root / version, directory
+        raise typer.BadParameter(
+            "Set CWE_MCP_INDEX_DIR or CWE_MCP_INDEX_CACHE_DIR to an absolute directory."
+        )
+    return corpus, directory
 
 
 @index.command("build")
@@ -195,11 +230,10 @@ def build_index(
     ] = False,
 ) -> None:
     """Build an immutable index from an installed catalog."""
-    from .index import Corpus, SearchError, publish
+    from .index import SearchError, publish
 
-    release, directory = _index_paths(version)
     try:
-        corpus = Corpus.read(release)
+        corpus, directory = _index_paths(version, keyword=mode == "keyword")
         if mode == "hybrid":
             from .embeddings import build
 
@@ -229,18 +263,16 @@ def search(
 ) -> None:
     """Read a UTF-8 query from stdin. Keyword search stays offline."""
     from .embeddings import Settings as EmbeddingSettings
-    from .index import Collection, Corpus, SearchError
+    from .index import Collection, SearchError
     from .search import MAX_QUERY_BYTES
     from .search import search as rank
 
-    release, directory = _index_paths(version)
     try:
+        corpus, directory = _index_paths(version, keyword=mode == "keyword")
         query = sys.stdin.buffer.read(MAX_QUERY_BYTES + 1).decode()
         result = asyncio.run(
             rank(
-                Collection.read(
-                    Corpus.read(release), directory, profile=EmbeddingSettings.read()
-                ),
+                Collection.read(corpus, directory, profile=EmbeddingSettings.read()),
                 query,
                 limit,
                 mode,
@@ -280,7 +312,7 @@ def classify(
     from .classification import ClassificationError, Report
     from .classifier import Classifier
     from .embeddings import Settings as EmbeddingSettings
-    from .index import Collection, Corpus, SearchError
+    from .index import Collection, SearchError
 
     envelope_limit = 32 * 1024
     raw = sys.stdin.buffer.read(envelope_limit + 1)
@@ -294,10 +326,10 @@ def classify(
             err=True,
         )
         raise typer.Exit(1) from None
-    release, directory = _index_paths(version)
     try:
+        corpus, directory = _index_paths(version)
         collection = Collection.read(
-            Corpus.read(release),
+            corpus,
             directory,
             require_vectors=True,
             profile=EmbeddingSettings.read(),
@@ -336,12 +368,12 @@ def retrieval(
     ] = False,
 ) -> None:
     """Preview a development-only retrieval comparison. No reasoning calls."""
-    from .index import Corpus, SearchError
+    from .index import SearchError
     from .retrieval_eval import evaluate
 
-    release, directory = _index_paths(RELEASE.version)
     try:
-        report = asyncio.run(evaluate(dataset, Corpus.read(release), directory, live))
+        corpus, directory = _index_paths(RELEASE.version)
+        report = asyncio.run(evaluate(dataset, corpus, directory, live))
     except (CatalogError, SearchError, DatasetError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
@@ -373,13 +405,12 @@ def collect_predictions(
     ] = None,
 ) -> None:
     from .classification_eval import collect
-    from .index import Corpus, SearchError
+    from .index import SearchError
 
     try:
         hybrid = None
         if ctx.info_name == "grounded":
-            release, directory = _index_paths(RELEASE.version)
-            corpus = Corpus.read(release)
+            corpus, directory = _index_paths(RELEASE.version)
             hybrid = (corpus, directory)
             records = corpus.catalog
         else:

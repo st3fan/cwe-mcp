@@ -4,30 +4,27 @@ import os
 import tarfile
 from pathlib import Path
 
-import numpy as np
 import pytest
 from bundle import install, pack
 
-from cwe_mcp.catalog_store import _publish
+from cwe_mcp.catalog_store import CatalogError, _publish
 from cwe_mcp.catalog_xml import parse_catalog
-from cwe_mcp.index import Collection, Corpus, SearchError, publish
+from cwe_mcp.index import Collection, Corpus
 
 
 @pytest.fixture
 def data(tmp_path: Path) -> bytes:
     xml = Path(__file__).parents[1] / "tests/fixtures/catalog.xml"
     _publish(tmp_path, parse_catalog(xml.read_bytes()))
-    corpus = Corpus.read(tmp_path / "5.1")
-    publish(corpus, tmp_path / "hybrid", np.eye(6, 1536, dtype=np.float32))
-    return pack(tmp_path / "5.1", tmp_path / "hybrid")
+    return pack(tmp_path / "5.1")
 
 
 def test_reproducible_bundle_and_installation(tmp_path: Path, data: bytes) -> None:
     root = tmp_path / "installed"
     install(data, hashlib.sha256(data).hexdigest(), root)
     catalog, index = root / "5.1", root / "indexes/5.1"
-    collection = Collection.read(Corpus.read(catalog), index, require_vectors=True)
-    assert collection.manifest.documents == 6
+    collection = Collection.read(Corpus.read(catalog), index)
+    assert collection.manifest.documents == 6 and collection.vectors is None
     assert {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} == {
         "5.1/CWE-TERMS.txt",
         "5.1/entries.jsonl",
@@ -35,11 +32,10 @@ def test_reproducible_bundle_and_installation(tmp_path: Path, data: bytes) -> No
         "5.1/references.jsonl",
         "indexes/5.1/bm25.json",
         "indexes/5.1/manifest.json",
-        "indexes/5.1/vectors.f32",
     }
-    os.utime(index / "vectors.f32", (100, 100))
+    os.utime(catalog / "entries.jsonl", (100, 100))
     (catalog / "unrelated").write_text("private")
-    assert pack(catalog, index) == data
+    assert pack(catalog) == data
     with pytest.raises(ValueError):
         install(data, hashlib.sha256(data).hexdigest(), root)
     assert (catalog / "unrelated").read_text() == "private"
@@ -49,13 +45,10 @@ def test_rejects_bad_pin_and_mixed_collection(tmp_path: Path, data: bytes) -> No
     root = tmp_path / "installed"
     with pytest.raises(ValueError, match="SHA-256"):
         install(data, "0" * 64, root)
-    mixed = data.replace(b'"fields-v1"', b'"fields-v2"')
-    with pytest.raises(SearchError):
-        install(mixed, hashlib.sha256(mixed).hexdigest(), root)
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-        offset = archive.getmember("indexes/5.1/vectors.f32").offset_data
+        offset = archive.getmember("5.1/entries.jsonl").offset_data
     damaged = data[:offset] + bytes([data[offset] ^ 1]) + data[offset + 1 :]
-    with pytest.raises(SearchError):
+    with pytest.raises(CatalogError):
         install(damaged, hashlib.sha256(damaged).hexdigest(), root)
     assert not root.exists()
 
