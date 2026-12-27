@@ -110,6 +110,44 @@ def get(
     typer.echo(result.model_dump_json(indent=2))
 
 
+def _serve_setting_error(exc: ValidationError) -> str:
+    # Only report known settings. Even a validator's message can contain input.
+    error = exc.errors(include_input=False, include_context=False, include_url=False)[0]
+    field = error["loc"][0] if error["loc"] else None
+    kind = error["type"]
+    hints = {
+        "bearer_token": (
+            "BEARER_TOKEN: use a random token distinct from provider keys "
+            "(for example, 64 hex digits), without the Bearer prefix"
+        ),
+        "http_host": "HTTP_HOST: expected an IPv4 or IPv6 address",
+        "http_port": "HTTP_PORT: expected an integer from 1 to 65535",
+        "http_allowed_hosts": (
+            "HTTP_ALLOWED_HOSTS: use at least one hostname or IP address "
+            "with optional port (1 to 65535), without a scheme or path"
+        ),
+        "http_allowed_origins": (
+            "HTTP_ALLOWED_ORIGINS: use exact HTTP or HTTPS origins "
+            "with optional port (1 to 65535), without a path"
+        ),
+        "enabled": "WEB_ENABLED: expected true or false",
+        "max_per_day": "WEB_MAX_PER_DAY: expected an integer from 1 to 100000",
+        "max_per_10_minutes": "WEB_MAX_PER_10_MINUTES: expected an integer from 1 to 100000",
+        "concurrency": "WEB_CONCURRENCY: expected an integer from 1 to 16",
+        "tool_concurrency": "TOOL_CONCURRENCY: expected an integer from 1 to 128",
+    }
+    if not isinstance(field, str) or field not in hints:
+        return "Invalid MCP server settings."
+    if field == "bearer_token" and kind == "missing":
+        return "CWE_MCP_BEARER_TOKEN: required for HTTP transport."
+    if (
+        field in ("http_allowed_hosts", "http_allowed_origins")
+        and kind != "value_error"
+    ):
+        return f"CWE_MCP_{field.upper()}: expected a JSON array of strings."
+    return f"CWE_MCP_{hints[field]}."
+
+
 @app.command()
 def serve() -> None:
     """Run MCP over stdio or authenticated Streamable HTTP."""
@@ -177,11 +215,8 @@ def serve() -> None:
     except SearchError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from None
-    except ValidationError:
-        typer.echo(
-            "Check concurrency limits and HTTP settings including CWE_MCP_BEARER_TOKEN.",
-            err=True,
-        )
+    except ValidationError as exc:
+        typer.echo(_serve_setting_error(exc), err=True)
         raise typer.Exit(1) from None
     except ExceptionGroup, ValueError, RuntimeError, OSError:
         typer.echo("MCP server failed. Check settings and message size.", err=True)

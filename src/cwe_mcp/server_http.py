@@ -3,12 +3,11 @@
 import re
 from hmac import compare_digest
 from ipaddress import IPv4Address, IPv6Address
-from typing import Self
 from urllib.parse import urlsplit
 
 import uvicorn
 from fastmcp import FastMCP
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, Json, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.datastructures import Headers
 from starlette.requests import Request
@@ -28,36 +27,43 @@ class HTTPSettings(BaseSettings):
     bearer_token: SecretStr
     http_host: IPv4Address | IPv6Address = IPv4Address("127.0.0.1")
     http_port: int = Field(default=8000, ge=1, le=65535)
-    http_allowed_hosts: tuple[str, ...] = ("127.0.0.1", "localhost", "[::1]")
-    http_allowed_origins: tuple[str, ...] = ()
+    # Decode JSON at the field so malformed input retains its setting name.
+    # The defaults are already decoded tuples.
+    http_allowed_hosts: Json[tuple[str, ...]] = Field(
+        default=("127.0.0.1", "localhost", "[::1]"), validate_default=False
+    )
+    http_allowed_origins: Json[tuple[str, ...]] = Field(
+        default=(), validate_default=False
+    )
 
-    @model_validator(mode="after")
-    def check_access(self) -> Self:
-        token = self.bearer_token.get_secret_value()
+    @field_validator("bearer_token")
+    @classmethod
+    def check_token(cls, token: SecretStr) -> SecretStr:
         provider = Provider()
-        if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) or self.bearer_token in (
-            provider.openai_api_key,
-            provider.omlx_api_key,
+        if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token.get_secret_value()) or (
+            token in (provider.openai_api_key, provider.omlx_api_key)
         ):
             raise ValueError("Supply a distinct bearer token")
+        return token
+
+    @field_validator("http_allowed_hosts", "http_allowed_origins")
+    @classmethod
+    def check_access(
+        cls, entries: tuple[str, ...], info: ValidationInfo
+    ) -> tuple[str, ...]:
+        hosts = info.field_name == "http_allowed_hosts"
+        if hosts and not entries:
+            raise ValueError("Supply at least one host")
         label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
         authority = rf"(?:{label}(?:\.{label})*|\[[0-9a-fA-F:]+\])(?::[0-9]{{1,5}})?"
-        if (
-            not self.http_allowed_hosts
-            or any(
-                not re.fullmatch(authority, host) for host in self.http_allowed_hosts
-            )
-            or any(
-                not re.fullmatch(r"https?://" + authority, origin)
-                for origin in self.http_allowed_origins
-            )
-        ):
-            raise ValueError("Use explicit hosts and origins")
-        for entry in (*self.http_allowed_hosts, *self.http_allowed_origins):
+        pattern = authority if hosts else r"https?://" + authority
+        for entry in entries:
+            if not re.fullmatch(pattern, entry):
+                raise ValueError("Use explicit hosts and origins")
             # urlsplit validates IPv6 literals and port range on access.
-            if urlsplit(entry if "://" in entry else "//" + entry).port == 0:
+            if urlsplit("//" + entry if hosts else entry).port == 0:
                 raise ValueError("Invalid port")
-        return self
+        return entries
 
 
 def run_http(
