@@ -49,7 +49,8 @@ Connect a [Streamable HTTP](#streamable-http) client to `http://127.0.0.1:8000/m
 with the bearer token. Call `get_cwe` with `{"identifier":"532"}` for an offline
 check. The response should link to [CWE-532](https://cwe.mitre.org/data/definitions/532.html).
 Readiness checks `GET /healthz` with the token inside the container. Neither
-readiness nor lookup spends money. Anonymous MCP and the public page are unavailable.
+readiness nor lookup spends money. MCP always requires a bearer token over HTTP.
+The [optional web page](#optional-web-page) is off by default.
 
 **Privacy and access.** Docker administrators can inspect container environments.
 Avoid sharing `docker inspect` or rendered `docker compose config` output. Compose
@@ -68,10 +69,61 @@ forwards only the variables listed under `environment`. Add any overrides to
 that list or use the repository's [compose.yaml](compose.yaml). With `docker run`,
 add `-e NAME` for each override.
 
+### Optional web page
+
+**Anyone who can reach the page can spend your OpenAI budget.** The page and
+submission handler are both disabled by default. To try them locally with the
+repository's Compose file, keep the two credentials and image selected above:
+
+```sh
+export CWE_MCP_WEB_ENABLED=true
+docker compose up -d --wait
+```
+
+Open `http://127.0.0.1:8000/` in a browser with JavaScript. For the short
+README example, add `- CWE_MCP_WEB_ENABLED` under `environment` first. With
+`docker run`, include `-e CWE_MCP_WEB_ENABLED`. Set the variable to `false`
+and recreate the container to disable the page. Nothing changes for stdio,
+`/mcp` or `/healthz`. The HTTP server still requires a bearer token at startup.
+
+**Use example** fills the field locally. **Classify vulnerability** authorizes
+paid processing. Leave out confidential details. The server sends normalized
+report text to OpenAI for embedding when needed, then the report and selected
+CWE evidence for reasoning. The page accepts a description up to 4,096 UTF-8
+bytes in a form body up to 16 KiB. It keeps the report on screen for editing,
+without application storage, browser history entries or automatic resubmission.
+Review the primary match, alternatives and independent weaknesses against the
+linked MITRE entries. A request for more detail or an empty search is distinct
+from a service error.
+
+| Environment variable | Default | Scope per process |
+| --- | ---: | --- |
+| `CWE_MCP_WEB_ENABLED` | `false` | Anonymous GET and POST at `/` only |
+| `CWE_MCP_WEB_MAX_PER_10_MINUTES` | 5 | Attempts in the last 10 minutes |
+| `CWE_MCP_WEB_MAX_PER_DAY` | 50 | Attempts in the last 24 hours |
+| `CWE_MCP_WEB_CONCURRENCY` | 1 | Simultaneous anonymous classifications |
+
+All visitors share both rolling limits (each 1–100,000). The server keeps
+timestamps in memory without tracking IP addresses. An admitted attempt counts
+even if it fails or the browser disconnects. An exhausted quota returns HTTP
+429 with `Retry-After` in seconds. The server rejects excess concurrent work
+without queuing. The web limit (1–16) also respects `CWE_MCP_REASONING_CONCURRENCY`,
+shared with paid MCP requests. One anonymous visitor can consume the quota or
+temporarily occupy the last paid slot. Local lookups remain available.
+
+At the image defaults, 50 × ($0.001 + $0.04) = **$2.05** in estimated anonymous
+allowances per rolling day per process. This is not a billing cap. Restarts reset
+the counters, replicas multiply them, and authenticated calls have separate usage.
+Check prices, monitor spend and set provider limits where available. Before
+remote use, restrict direct backend access and apply TLS, request limits and
+logging protections at the proxy. Preserve the public Host and Origin. Form
+posts require a matching HTTPS origin (HTTP also works on loopback); adding
+an MCP origin does not grant cross-origin form access.
+
 ### External processing and cost
 
 Keyword queries stay local. Semantic and hybrid
-search can send queries to OpenAI. [Classification](#classify-a-report) requires
+search can send queries to OpenAI. MCP [classification](#classify-a-report) requires
 `live: true` and can send report text, context and catalog evidence for embedding
 and reasoning. Only submit authorized data. The image uses these estimates as of
 2026-12-26 ([check current prices](https://developers.openai.com/api/docs/pricing/)):
