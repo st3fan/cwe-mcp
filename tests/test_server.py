@@ -258,7 +258,12 @@ AUTH = ("Authorization", f"Bearer {TOKEN}")
 
 
 @pytest.fixture
-def endpoint(environment: dict[str, str]) -> Iterator[str]:
+def web_enabled() -> bool:
+    return True
+
+
+@pytest.fixture
+def endpoint(environment: dict[str, str], web_enabled: bool) -> Iterator[str]:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -267,6 +272,8 @@ def endpoint(environment: dict[str, str]) -> Iterator[str]:
         CWE_MCP_TRANSPORT="http",
         CWE_MCP_HTTP_PORT=str(port),
         CWE_MCP_BEARER_TOKEN=TOKEN,
+        CWE_MCP_WEB_ENABLED=str(web_enabled),
+        CWE_MCP_HTTP_ALLOWED_HOSTS='["127.0.0.1", "web.example"]',
         CWE_MCP_HTTP_ALLOWED_ORIGINS='["https://client.example"]',
     )
     with subprocess.Popen(
@@ -295,10 +302,21 @@ def endpoint(environment: dict[str, str]) -> Iterator[str]:
             assert not stdout and b"private" not in stderr, stderr
 
 
-def test_http_requires_token(environment: dict[str, str]) -> None:
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {},
+        {"CWE_MCP_WEB_ENABLED": "true"},
+        {"CWE_MCP_BEARER_TOKEN": TOKEN, "CWE_MCP_WEB_ENABLED": "invalid"},
+        {"CWE_MCP_BEARER_TOKEN": TOKEN, "CWE_MCP_WEB_MAX_PER_DAY": "0"},
+    ],
+)
+def test_http_rejects_invalid_settings(
+    environment: dict[str, str], settings: dict[str, str]
+) -> None:
     result = subprocess.run(
         [CLI, "serve"],
-        env=environment | {"CWE_MCP_TRANSPORT": "http"},
+        env=environment | {"CWE_MCP_TRANSPORT": "http"} | settings,
         check=False,
         capture_output=True,
         text=True,
@@ -307,7 +325,8 @@ def test_http_requires_token(environment: dict[str, str]) -> None:
     assert result.returncode and "CWE_MCP_BEARER_TOKEN" in result.stderr
 
 
-def test_http(endpoint: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize("web_enabled", [False, True])
+def test_http(endpoint: str, tmp_path: Path, web_enabled: bool) -> None:
     async def exercise() -> None:
         async with Client(endpoint + "/mcp", auth=BearerAuth(TOKEN)) as client:
             await check_lookup(client)
@@ -319,6 +338,14 @@ def test_http(endpoint: str, tmp_path: Path) -> None:
             await check_lookup(client)
 
     with httpx.Client(base_url=endpoint, trust_env=False) as http:
+        if not web_enabled:
+            for method in ("GET", "POST"):
+                assert http.request(method, "/").status_code == 401
+                assert http.request(method, "/", headers=[AUTH]).status_code == 404
+        for method in ("initialize", "tools/list", "tools/call"):
+            for auth in ({}, {"Authorization": "Bearer private"}):
+                message = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}
+                assert http.post("/mcp", headers=auth, json=message).status_code == 401
         for path in (
             "/healthz",
             "/mcp",
@@ -348,4 +375,110 @@ def test_http(endpoint: str, tmp_path: Path) -> None:
         chunk = b"a" * 32768
         for content in (chunk * 2 + b"x", iter([chunk, chunk, b"x"])):
             assert http.post("/mcp", headers=[AUTH], content=content).status_code == 413
+    asyncio.run(exercise())
+
+
+def test_public_form(endpoint: str, tmp_path: Path) -> None:
+    calls = tmp_path / "calls"
+    origin = ("Origin", endpoint)
+    with httpx.Client(base_url=endpoint, trust_env=False) as http:
+        page = http.get("/")
+        assert page.status_code == 200 and "OpenAI" in page.text
+        assert (
+            "private" not in page.text and page.headers["cache-control"] == "no-store"
+        )
+        assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+        assert http.get("/", headers={"Host": "unknown.example"}).status_code == 403
+        assert http.options("/").status_code == 401
+        for headers in [
+            [],
+            [origin, origin],
+            [("Origin", "null")],
+            [("Origin", "https://client.example")],
+            [("Host", "web.example"), ("Origin", "http://web.example")],
+        ]:
+            assert (
+                http.post(
+                    "/", headers=headers, data={"description": "private"}
+                ).status_code
+                == 403
+            )
+        http.headers["Origin"] = endpoint
+        assert http.post("/", json={"description": "private"}).status_code == 415
+        form = {"Content-Type": "application/x-www-form-urlencoded"}
+        for body in (
+            "description=",
+            "description=+",
+            "description=%FF",
+            "description=%ZZ",
+            "description=private%00",
+            "description=a&description=b",
+            "other=private",
+        ):
+            assert http.post("/", headers=form, content=body).status_code == 400
+        assert http.post("/", data={"description": "é" * 2048 + "a"}).status_code == 400
+        chunk = b"x" * 8192
+        for content in (chunk * 2 + b"!", iter([chunk, chunk, b"!"])):
+            assert http.post("/", headers=form, content=content).status_code == 413
+        assert not calls.exists()
+
+        answer = http.post(
+            "/",
+            data={"description": "private markup XYZ"},
+            headers={"Host": "web.example", "Origin": "https://web.example"},
+        )
+        assert answer.status_code == 200 and "private" not in answer.text
+        assert "&lt;script&gt;" in answer.text and "<script>" not in answer.text
+        assert "CWE-2: Second" in answer.text and "Coexisting weakness" in answer.text
+        assert "https://cwe.mitre.org/data/definitions/1.html" in answer.text
+        assert "The context supports the variant." in answer.text
+        for text, expected in [
+            ("private unclear", "Which check failed?"),
+            ("CWE-4", "No eligible matches"),
+            ("é" * 2046 + " XYZ", "Alternative"),
+        ]:
+            response = http.post("/", data={"description": text})
+            assert response.status_code == 200 and expected in response.text
+        failed = http.post("/", data={"description": "private failure"})
+        assert failed.status_code == 502 and not failed.content
+        before = calls.read_bytes()
+        limited = http.post("/", data={"description": "private"})
+        assert (
+            limited.status_code == 429
+            and 0 < int(limited.headers["Retry-After"]) <= 600
+        )
+        assert calls.read_bytes() == before
+
+
+def test_web_disconnect_frees_shared_capacity(endpoint: str, tmp_path: Path) -> None:
+    async def exercise() -> None:
+        async with (
+            Client(endpoint + "/mcp", auth=BearerAuth(TOKEN)) as client,
+            httpx.AsyncClient(
+                base_url=endpoint, headers={"Origin": endpoint}, trust_env=False
+            ) as http,
+            asyncio.timeout(10),
+        ):
+            pending = asyncio.create_task(
+                http.post("/", data={"description": "private wait"})
+            )
+            while not (tmp_path / "started").exists():
+                await asyncio.sleep(0.02)
+            assert (
+                await http.post("/", data={"description": "private"})
+            ).status_code == 503
+            blocked = await client.call_tool(
+                "search_cwe", {"mode": "hybrid", "query": "blocked"}
+            )
+            assert blocked.is_error and "busy" in blocked.model_dump_json()
+            assert not (await client.call_tool("get_cwe", {"identifier": "1"})).is_error
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            while not (tmp_path / "cancelled").exists():
+                await asyncio.sleep(0.02)
+            assert (
+                await http.post("/", data={"description": "private report XYZ"})
+            ).status_code == 200
+
     asyncio.run(exercise())

@@ -12,10 +12,14 @@ from fastmcp import FastMCP
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.datastructures import Headers
+from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
+from .classifier import Classifier
 from .server import MAX_MESSAGE_BYTES
+from .web import WebPage
+from .web_limits import WebSettings
 
 
 class HTTPSettings(BaseSettings):
@@ -54,8 +58,10 @@ class HTTPSettings(BaseSettings):
         return self
 
 
-def run_http(server: FastMCP) -> None:
+def run_http(server: FastMCP, classifier: Classifier) -> None:
     settings = HTTPSettings.model_validate({})
+    web = WebSettings()
+    page = WebPage(classifier, web) if web.enabled else None
     token = settings.bearer_token.get_secret_value().encode()
     hosts = {host.lower() for host in settings.http_allowed_hosts}
     hosts |= {
@@ -81,19 +87,19 @@ def run_http(server: FastMCP) -> None:
         scheme, _, value = auth[0].partition(" ") if len(auth) == 1 else ("", "", "")
         host = headers.getlist("host")
         origins = headers.getlist("origin")
-        if scheme.lower() != "bearer" or not compare_digest(
+        trusted_host = len(host) == 1 and host[0].lower() in hosts
+        if page and scope["path"] == "/" and scope["method"] in ("GET", "POST"):
+            if trusted_host:
+                response = await page.handle(Request(scope, receive), host[0].lower())
+            else:
+                response = Response(status_code=403)
+        elif scheme.lower() != "bearer" or not compare_digest(
             value.encode("latin-1"), token
         ):
             response = Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
-        elif (
-            len(host) != 1
-            or host[0].lower() not in hosts
-            or (
-                origins
-                and (
-                    len(origins) != 1 or origins[0] not in settings.http_allowed_origins
-                )
-            )
+        elif not trusted_host or (
+            origins
+            and (len(origins) != 1 or origins[0] not in settings.http_allowed_origins)
         ):
             response = Response(status_code=403)
         elif scope["path"] == "/healthz" and scope["method"] == "GET":

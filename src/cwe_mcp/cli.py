@@ -138,7 +138,7 @@ def serve() -> None:
         if transport == "http":
             from .server_http import run_http
 
-            run_http(server)
+            run_http(server, classifier)
         else:
             asyncio.run(run_stdio(server))
     except CatalogError:
