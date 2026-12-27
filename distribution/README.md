@@ -38,9 +38,13 @@ after the application checks and both native image tests pass:
 
 | Event | Docker tags |
 | --- | --- |
-| Push to `main` | `develop` |
+| Push to `main` with a non-documentation change | `develop` |
 | Publish a stable GitHub Release tagged `v1.2.3` or `1.2.3` | `1.2.3` and `latest` |
 | Pull request, tag push alone, prerelease or data release | None |
+
+Pull requests and pushes to `main` skip CI and publishing when every changed
+file ends in `.md` or `.markdown` or is `docs/header.webp`. Any other change
+in the same diff triggers the normal workflow.
 
 Use three numeric version components without leading zeros or suffixes. Publish
 from the intended release commit. Each stable release moves `latest`, even for
