@@ -22,6 +22,7 @@ WORKDIR /opt/cwe-mcp
 COPY --from=build /opt/cwe-mcp/.venv .venv/
 COPY --from=build /opt/cwe-mcp/data data/
 COPY LICENSE distribution/NOTICES.txt distribution/entrypoint.py distribution/healthcheck.py ./
+RUN mkdir /index && chown 10001:10001 /index
 ENV PATH="/opt/cwe-mcp/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     CWE_MCP_CATALOG_DIR=/opt/cwe-mcp/data \

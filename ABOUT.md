@@ -4,14 +4,14 @@
 reported vulnerabilities using MITRE's Common Weakness Enumeration (CWE).
 
 The [CLI](DEVELOPING.md#install-from-source) can build and search a local copy of CWE 5.1,
-classify reports with OpenAI and compare direct and catalog-grounded predictions
+classify reports with OpenAI or [oMLX](#run-with-omlx) and compare direct and catalog-grounded predictions
 on reviewed cases. MCP clients can look up entries, search the catalog and
 classify reports over stdio or authenticated Streamable HTTP.
 
 ## Run with Docker
 
 The Linux AMD64 and ARM64 image includes CWE 5.1 and both search indexes.
-No volume, application config file, setup job or runtime download is needed.
+The default OpenAI deployment needs no volume, setup job or runtime download.
 For the [standalone Compose example](README.md#docker-compose), the image is
 already set. For `docker run` or the repository's [compose.yaml](compose.yaml),
 select the [published development image](https://github.com/st3fan/cwe-mcp/pkgs/container/cwe-mcp):
@@ -69,9 +69,80 @@ forwards only the variables listed under `environment`. Add any overrides to
 that list or use the repository's [compose.yaml](compose.yaml). With `docker run`,
 add `-e NAME` for each override.
 
+## Run with oMLX
+
+Use your own [oMLX](https://github.com/jundot/omlx) server or
+[oMLX Gateway v0.6.0 or newer](https://github.com/st3fan/omlx-gateway/releases/tag/v0.6.0) with both `/v1/embeddings`
+and `/v1/responses`. No OpenAI account, key or price settings are needed. The
+server must support float text embeddings and strict JSON schema output. Use a
+trusted endpoint: it receives reports and catalog text. Check its logging and
+retention settings. CWE-MCP sends `store: false`, disables thinking and uses
+temperature zero for local reasoning. It checks results locally and never
+retries against a different provider or model.
+
+Supply `OMLX_BASE_URL`, `OMLX_API_KEY` (raw key) and a separate
+`CWE_MCP_BEARER_TOKEN` through your secret manager. Use an HTTPS origin plus
+`/v1`, without credentials, query or fragment. HTTP is allowed only on
+`localhost`, `127.0.0.1`, `[::1]` or `host.docker.internal`. On Docker Desktop
+for Mac use the last name for a server on the host, not container loopback.
+Use HTTPS across the LAN. Do not set `OPENAI_CUSTOM_HEADERS`.
+
+Use exact model IDs, including any gateway prefix. Get the embedding ID from
+the gateway's private startup summary, not `/v1/models`. For direct oMLX use
+the unprefixed served IDs. Set `CWE_MCP_EMBEDDING_REVISION` to your immutable
+weights/tokenizer revision or a local version label you change whenever the
+weights, tokenizer, quantization or pooling change. Here is an example:
+
+```sh
+export CWE_MCP_PROVIDER=omlx
+export CWE_MCP_REASONING_MODEL=MacStudio/Qwen3.8-27B-oQ4e-mtp
+export CWE_MCP_EMBEDDING_MODEL=MacStudio/Qwen3-Embedding-0.6B-8bit
+export CWE_MCP_EMBEDDING_REVISION=qwen3-06b-8bit-r1
+```
+
+From the repository root, [select or build an image](#run-with-docker) and use
+both Compose files for every command. The override selects oMLX, clears the
+OpenAI key and mounts a separate volume. Preview the work first:
+
+```sh
+export COMPOSE_FILE=compose.yaml:compose.omlx.yaml
+docker compose run --rm cwe-mcp index build --version 5.1 --mode hybrid
+```
+
+The next command **sends the public catalog to oMLX**. Only this one-time
+build needs write access. Normal startup verifies the result offline and
+mounts it read-only. The HTTP client setup and optional page are unchanged.
+
+```sh
+CWE_MCP_INDEX_ACCESS=rw docker compose run --rm cwe-mcp index build --version 5.1 --mode hybrid --live
+docker compose up -d --wait
+```
+
+For a source install, set the same provider variables, choose a fresh absolute
+`CWE_MCP_INDEX_DIR` and run the same `cwe-mcp index build` commands against the
+installed catalog. Keep those variables for `catalog search`, `classify` and
+`serve`. The evaluation collectors remain OpenAI-only.
+
+The reference profile expects 1,024 native dimensions and at least 8,192
+tokens of embedding context. Set `CWE_MCP_EMBEDDING_DIMENSIONS` (1–4,096) and
+`CWE_MCP_EMBEDDING_MAX_INPUT_TOKENS` to match your server. Never set the latter
+above its effective limit. CWE-MCP sends `"truncation": false` for both catalog
+and query embeddings to ask oMLX to keep the full text. It never retries without
+the flag. Some model processors can still clip text, so the client also checks
+the configured limit using one token per UTF-8 byte plus 16 for framing,
+including the Qwen query instruction when present.
+
+The 1,479 rows take 48 requests with the reference profile. Each subsequent
+batch and query includes the first public row to check for a changed vector
+space. This check cannot identify every model change. Never reuse an alias for
+new weights without changing the revision. For a different embedding profile
+or catalog, build in a fresh Compose project (`COMPOSE_PROJECT_NAME`) or index
+directory. Stop the old service before reusing its port. `docker compose down`
+retains the index. Changing just the reasoning model needs no rebuild.
+
 ### Optional web page
 
-**Anyone who can reach the page can spend your OpenAI budget.** The page and
+**Anyone who can reach the page can use your inference server or spend your OpenAI budget.** The page and
 submission handler are both disabled by default. To try them locally with the
 repository's Compose file, keep the two credentials and image selected above:
 
@@ -87,8 +158,8 @@ and recreate the container to disable the page. Nothing changes for stdio,
 `/mcp` or `/healthz`. The HTTP server still requires a bearer token at startup.
 
 **Use example** fills the field locally. **Classify vulnerability** authorizes
-paid processing. Leave out confidential details. The server sends normalized
-report text to OpenAI for embedding when needed, then the report and selected
+processing by the named provider. Leave out confidential details. The server sends normalized
+report text for embedding when needed, then the report and selected
 CWE evidence for reasoning. The page accepts a description up to 4,096 UTF-8
 bytes in a form body up to 16 KiB. It keeps the report on screen for editing,
 without application storage, browser history entries or automatic resubmission.
@@ -123,9 +194,9 @@ an MCP origin does not grant cross-origin form access.
 ### External processing and cost
 
 Keyword queries stay local. Semantic and hybrid
-search can send queries to OpenAI. MCP [classification](#classify-a-report) requires
+search can send queries to the selected provider. MCP [classification](#classify-a-report) requires
 `live: true` and can send report text, context and catalog evidence for embedding
-and reasoning. Only submit authorized data. The image uses these estimates as of
+and reasoning. Only submit authorized data. In OpenAI mode the image uses these estimates as of
 2026-12-26 ([check current prices](https://developers.openai.com/api/docs/pricing/)):
 
 | Stage | Model | USD per million input / output tokens | Per-call budget |
@@ -157,7 +228,7 @@ See [builds, updates, rollback and data refresh](distribution/README.md).
 
 ## Run the MCP server
 
-For a [source installation](DEVELOPING.md#install-from-source), both transports
+For a [source installation](DEVELOPING.md#install-from-source) in OpenAI mode, both transports
 require the catalog, a [hybrid index](DEVELOPING.md#preview-a-hybrid-index),
 `OPENAI_API_KEY`, [embedding settings](DEVELOPING.md#preview-a-hybrid-index) and
 [reasoning settings](#classify-a-report). Set dated prices and budgets that
@@ -181,11 +252,11 @@ never downloads data or sends lookups to a provider. Restart to load changes.
 
 Call `search_cwe` with `{"query":"Zip Slip","limit":5}` for local keyword
 search. `limit` defaults to 10 (1–50). Explicit `mode` values `semantic` and
-`hybrid` allow paid OpenAI embedding of the normalized query when needed.
+`hybrid` allow the selected provider to embed the normalized query when needed.
 Queries must fit in 4,096 UTF-8 bytes. Check each hit's mapping eligibility.
 
 Call `classify_vulnerability` only with permission to send the report and
-catalog evidence to OpenAI for paid processing. For example:
+catalog evidence to the provider named in the tool description. For example:
 
 ```json
 {"description":"The audit log records plaintext passwords.","context":"The login handler logs every submitted field.","live":true}
@@ -200,7 +271,7 @@ and up to four ranked alternatives or coexisting weaknesses. `abstained` and
 return no recommendation. Treat generated and catalog text as untrusted data.
 
 `CWE_MCP_TOOL_CONCURRENCY` limits simultaneous tool calls (default 8, maximum
-128). Calls requiring OpenAI also share `CWE_MCP_REASONING_CONCURRENCY`
+128). Calls requiring inference also share `CWE_MCP_REASONING_CONCURRENCY`
 (default 1, maximum 16). Excess calls return `busy` without queuing. These
 limits apply per process. Provider budgets apply per call, not per day.
 Client cancellation can interrupt pending work. A retry may incur new charges
@@ -210,7 +281,7 @@ even if the client never received the original answer.
 
 Set `CWE_MCP_TRANSPORT=http` and supply `CWE_MCP_BEARER_TOKEN` through the
 environment before starting `cwe-mcp serve`. Generate a long random token
-distinct from the OpenAI key. Configure the client for Streamable HTTP at
+distinct from either inference key. Configure the client for Streamable HTTP at
 `/mcp` with `Authorization: Bearer <token>` on **every request**, including
 discovery and initialization. No OAuth, cookies or query tokens. Never put
 secrets in command arguments. Restart the server to rotate the token.
@@ -233,7 +304,7 @@ listener indicates the service is not ready.
 
 ## Classify a report
 
-**`classify --live` sends data to OpenAI and incurs charges.** Supply a verified
+**`classify --live` sends data to the selected provider.** For [oMLX](#run-with-omlx), use the local settings above. For paid OpenAI calls, supply a verified
 hybrid index, `OPENAI_API_KEY` and the [embedding settings](DEVELOPING.md#preview-a-hybrid-index).
 Set the reasoning model and limits separately. Check [current prices](https://developers.openai.com/api/docs/pricing/)
 before using these example USD rates per million tokens:

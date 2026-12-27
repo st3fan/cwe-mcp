@@ -1,6 +1,7 @@
-"""Test-only OpenAI transport for the published collection. Never copied into the image."""
+"""Test-only inference transport for the published catalog. Never copied into the image."""
 
 import json
+import os
 import runpy
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +14,34 @@ async def respond(
     transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
 ) -> httpx2.Response:
     body = json.loads(request.content)
+    local = os.getenv("CWE_MCP_PROVIDER") == "omlx"
+    if local:
+        assert not os.getenv("OPENAI_API_KEY")
+        assert request.url.host == "host.docker.internal"
+        assert request.headers["Authorization"] == "Bearer private-local-marker"
+    if local and request.url.path == "/v1/embeddings":
+        assert body["model"] == "Mac/embed" and 1 <= len(body["input"]) <= 32
+        rows = []
+        for i, text in enumerate(body["input"]):
+            # Retrieve both candidates without relying on the image's OpenAI vectors.
+            hit = text.startswith(
+                (
+                    "Insertion of Sensitive Information into Log File\n",
+                    "Logging of Excessive Data\n",
+                    "Instruct:",
+                )
+            )
+            vector = [float(hit), float(not hit)] + [0.0] * 1022
+            rows.append({"object": "embedding", "index": i, "embedding": vector})
+        return httpx2.Response(
+            200,
+            json={
+                "object": "list",
+                "model": body["model"],
+                "data": rows,
+                "usage": {"prompt_tokens": 10, "total_tokens": 10},
+            },
+        )
     if request.url.path == "/v1/embeddings":
         assert body["model"] == "text-embedding-3-small"
         # Deliberately disagree with the keyword query to expose both channels.
@@ -30,7 +59,9 @@ async def respond(
                 "usage": {"prompt_tokens": 10, "total_tokens": 10},
             },
         )
-    assert request.url.path == "/v1/responses" and body["model"] == "gpt-5.4-mini"
+    assert request.url.path == "/v1/responses" and body["model"] == (
+        "Mac/chat" if local else "gpt-5.4-mini"
+    )
     report = json.loads(body["input"][0]["content"])
     assert "private-report" in report["description"]
     assert {532, 779} <= {c["id"] for c in report["candidates"]}

@@ -12,10 +12,13 @@ from typing import Literal
 import bm25s  # type: ignore[import-untyped]
 import numpy as np
 from numpy.typing import NDArray
-from pydantic import BaseModel, ConfigDict, FiniteFloat, NonNegativeInt
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, NonNegativeInt
 
 from .catalog import Catalog, CatalogEntry, Grouping, Weakness
 from .catalog_store import load_catalog
+from .provider import EmbeddingProfile
+
+QUERY_PREFIX = "Instruct: Retrieve CWE entries that identify the root cause described in this software vulnerability report.\nQuery: "
 
 
 class SearchError(Exception):
@@ -75,10 +78,30 @@ class Corpus:
 
 class EmbeddingSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    model: Literal["text-embedding-3-small"]
-    dimensions: Literal[1536]
+    model: str
+    dimensions: int = Field(ge=1, le=4096)
+    provider: Literal["omlx"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    revision: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    query_prefix: str | None = Field(default=None, exclude_if=lambda v: v is None)
     format: Literal["unit-f32le-v1"]
     row_hashes: tuple[str, ...]
+
+    @classmethod
+    def create(
+        cls, profile: EmbeddingProfile | None, hashes: tuple[str, ...]
+    ) -> EmbeddingSpec:
+        local = profile is not None and profile.provider == "omlx"
+        return cls(
+            model=profile.model if profile else "text-embedding-3-small",
+            dimensions=profile.dimensions if profile else 1536,
+            provider="omlx" if local else None,
+            revision=profile.revision if profile else None,
+            query_prefix=QUERY_PREFIX if local else None,
+            format="unit-f32le-v1",
+            row_hashes=hashes,
+        )
 
 
 class Manifest(BaseModel):
@@ -105,16 +128,15 @@ class Manifest(BaseModel):
         corpus: Corpus,
         payloads: dict[str, bytes],
         vectors: NDArray[np.float32] | None,
+        profile: EmbeddingProfile | None,
     ) -> Manifest:
-        return cls(
-            embedding=EmbeddingSpec(
-                model="text-embedding-3-small",
-                dimensions=1536,
-                format="unit-f32le-v1",
-                row_hashes=tuple(digest(row.tobytes()) for row in vectors),
+        embedding = None
+        if vectors is not None:
+            embedding = EmbeddingSpec.create(
+                profile, tuple(digest(row.tobytes()) for row in vectors)
             )
-            if vectors is not None
-            else None,
+        return cls(
+            embedding=embedding,
             catalog_version=corpus.catalog.version,
             catalog_sha256=corpus.catalog_digest,
             bm25s_version=version("bm25s"),
@@ -196,7 +218,12 @@ class Collection:
 
     @classmethod
     def read(
-        cls, corpus: Corpus, directory: Path, *, require_vectors: bool = False
+        cls,
+        corpus: Corpus,
+        directory: Path,
+        *,
+        require_vectors: bool = False,
+        profile: EmbeddingProfile | None = None,
     ) -> Collection:
         try:
             manifest = Manifest.model_validate_json(
@@ -217,7 +244,7 @@ class Collection:
                 )
             if set(Manifest.model_fields) - manifest.model_fields_set - {
                 "embedding"
-            } or manifest != Manifest.create(corpus, payloads, vectors):
+            } or manifest != Manifest.create(corpus, payloads, vectors, profile):
                 raise SearchError("Incompatible or corrupt search collection.")
             postings = Postings.model_validate_json(payloads["bm25.json"])
             return cls(
@@ -228,17 +255,21 @@ class Collection:
 
 
 def publish(
-    corpus: Corpus, directory: Path, vectors: NDArray[np.float32] | None = None
+    corpus: Corpus,
+    directory: Path,
+    vectors: NDArray[np.float32] | None = None,
+    *,
+    profile: EmbeddingProfile | None = None,
 ) -> Manifest:
     if directory.exists():
         return Collection.read(
-            corpus, directory, require_vectors=vectors is not None
+            corpus, directory, require_vectors=vectors is not None, profile=profile
         ).manifest
     payloads = {"bm25.json": Postings.build(corpus).model_dump_json().encode()}
     if vectors is not None:
         vectors = vectors.astype("<f4", copy=False)
         payloads["vectors.f32"] = vectors.tobytes()
-    manifest = Manifest.create(corpus, payloads, vectors)
+    manifest = Manifest.create(corpus, payloads, vectors, profile)
     try:
         directory.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=directory.parent) as temporary:
@@ -248,7 +279,7 @@ def publish(
             (stage / "manifest.json").write_text(
                 manifest.model_dump_json() + "\n", encoding="utf-8"
             )
-            Collection.read(corpus, stage)
+            Collection.read(corpus, stage, profile=profile)
             stage.rename(directory)
     except OSError as exc:
         raise SearchError(

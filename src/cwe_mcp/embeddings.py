@@ -1,4 +1,4 @@
-"""Explicit, budgeted OpenAI embedding requests. No automatic fallback or repair."""
+"""Explicit, bounded embedding requests. No automatic fallback or repair."""
 
 import asyncio
 from collections.abc import AsyncIterator
@@ -8,29 +8,27 @@ from datetime import date
 from decimal import Decimal
 from itertools import batched
 from pathlib import Path
-from typing import Literal
 
 import httpx2
 import numpy as np
 from numpy.typing import NDArray
-from openai import APIConnectionError, APIStatusError, AsyncOpenAI, OpenAIError
+from openai import APIConnectionError, APIStatusError, AsyncOpenAI, OpenAIError, omit
 from openai.types import CreateEmbeddingResponse
 from pydantic import Field, SecretStr, ValidationError
-from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from .index import Collection, Corpus, SearchError, publish
+from .index import (
+    QUERY_PREFIX,
+    Collection,
+    Corpus,
+    EmbeddingSpec,
+    SearchError,
+    fields,
+    publish,
+)
+from .provider import EmbeddingProfile
 
 
-class Credentials(BaseSettings):
-    openai_api_key: SecretStr | None = None
-
-
-class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_prefix="CWE_MCP_EMBEDDING_", hide_input_in_errors=True
-    )
-    model: Literal["text-embedding-3-small"] = "text-embedding-3-small"
-    dimensions: int = Field(default=1536, ge=1536, le=1536)
+class Settings(EmbeddingProfile):
     pricing_date: date | None = None
     usd_per_million: Decimal | None = Field(
         default=None, gt=0, max_digits=12, decimal_places=6
@@ -47,22 +45,38 @@ class Settings(BaseSettings):
         try:
             return cls()
         except ValidationError:
-            raise SearchError("Invalid CWE_MCP_EMBEDDING_ settings.") from None
+            raise SearchError(
+                "Check provider settings, embedding model and revision."
+            ) from None
 
     def cost(self, tokens: int) -> Decimal | None:
+        if self.provider == "omlx":
+            return None
         return (
             tokens * self.usd_per_million / 1_000_000 if self.usd_per_million else None
         )
 
     def require_live(self) -> SecretStr:
-        if not self.pricing_date or not self.usd_per_million or not self.max_usd:
+        if self.provider == "openai" and (
+            not self.pricing_date or not self.usd_per_million or not self.max_usd
+        ):
             raise SearchError(
                 "Live embedding requires pricing date, USD per million and max USD."
             )
-        key = Credentials().openai_api_key
+        key = self.key
         if not key or not key.get_secret_value().strip():
             raise SearchError("Live embedding requires OPENAI_API_KEY.")
         return key
+
+    def allowance(self, inputs: tuple[str, ...]) -> int:
+        # Disabling truncation does not guarantee rejection of oversized inputs.
+        # Reserve a token per UTF-8 byte plus framing for local tokenizers.
+        sizes = [
+            len(s.encode()) + (16 if self.provider == "omlx" else 0) for s in inputs
+        ]
+        if self.max_input_tokens and max(sizes) > self.max_input_tokens:
+            raise EmbeddingLimit("Input exceeds the embedding context limit.")
+        return sum(sizes)
 
     def preview(self, requests: int, allowance: int) -> dict[str, object]:
         attempts = 1 + self.retries
@@ -92,20 +106,40 @@ class Session:
     tokens: int = 0
     estimated_usd: Decimal = Decimal(0)
 
+    async def query(self, collection: Collection, text: str) -> NDArray[np.float32]:
+        spec = collection.manifest.embedding
+        if (
+            not spec
+            or collection.vectors is None
+            or spec != EmbeddingSpec.create(self.settings, spec.row_hashes)
+        ):
+            raise SearchError("Incompatible embedding index.")
+        if self.settings.provider == "openai":
+            matrix = await self.embed((text,))
+            return matrix[0, :]
+        # Re-embed one public row in the same request to detect a repointed alias.
+        first = collection.catalog.entries[collection.manifest.rows[0][0]]
+        matrix = await self.embed(("\n".join(fields(first)), QUERY_PREFIX + text))
+        if matrix[0] @ collection.vectors[0] < 0.999:
+            raise ProviderError("Embedding model changed. Check the index revision.")
+        return matrix[1, :]
+
     async def embed(self, inputs: tuple[str, ...]) -> NDArray[np.float32]:
         settings = self.settings
         if not 1 <= len(inputs) <= 32 or any(
-            not s.strip() or len(s.encode()) > 4096 for s in inputs
+            not s.strip()
+            or len(s.encode())
+            > 4096 + (len(QUERY_PREFIX) if settings.provider == "omlx" else 0)
+            for s in inputs
         ):
             raise SearchError("Invalid embedding batch.")
-        allowance = sum(len(s.encode()) for s in inputs)
-        reserve = settings.cost(allowance)
-        assert reserve is not None and settings.max_usd is not None
+        allowance = settings.allowance(inputs)
+        reserve = settings.cost(allowance) or Decimal(0)
         for attempt in range(1 + settings.retries):
             # No await between checking and reserving, including concurrent batches.
-            if (
-                self.requests >= settings.max_requests
-                or self.estimated_usd + reserve > settings.max_usd
+            if self.requests >= settings.max_requests or (
+                settings.max_usd is not None
+                and self.estimated_usd + reserve > settings.max_usd
             ):
                 raise EmbeddingLimit("Embedding request or cost limit reached.")
             self.requests += 1
@@ -115,15 +149,22 @@ class Session:
                     raw = await self.client.embeddings.with_raw_response.create(
                         input=list(inputs),
                         model=settings.model,
-                        dimensions=settings.dimensions,
+                        dimensions=settings.dimensions
+                        if settings.provider == "openai"
+                        else omit,
                         encoding_format="float",
+                        extra_body={"truncation": False}
+                        if settings.provider == "omlx"
+                        else None,
                     )
                 # The SDK's default parser coerces strings and booleans to numbers.
                 response = CreateEmbeddingResponse.model_validate_json(
                     raw.content, strict=True
                 )
-                if response.model != settings.model or len(response.data) != len(
-                    inputs
+                if (
+                    getattr(response, "error", None) is not None
+                    or response.model != settings.model
+                    or len(response.data) != len(inputs)
                 ):
                     raise ValueError
                 rows = sorted(response.data, key=lambda item: item.index)
@@ -143,7 +184,7 @@ class Session:
                         raise ValueError
                     matrix /= norms
                 used = response.usage.prompt_tokens
-                if not 0 < used <= allowance:
+                if not 0 < used <= allowance or response.usage.total_tokens != used:
                     raise ValueError
                 self.tokens += used
                 self.estimated_usd -= reserve - (settings.cost(used) or Decimal(0))
@@ -175,14 +216,22 @@ class Session:
 @asynccontextmanager
 async def session(settings: Settings) -> AsyncIterator[Session]:
     key = settings.require_live()
+
+    async def guard(request: httpx2.Request) -> None:
+        settings.guard(request, "embeddings")
+
     try:
         async with (
             asyncio.timeout(settings.max_seconds),
-            httpx2.AsyncClient(trust_env=False, follow_redirects=False) as http,
+            httpx2.AsyncClient(
+                trust_env=False,
+                follow_redirects=False,
+                event_hooks={"request": [guard]},
+            ) as http,
         ):
             client = AsyncOpenAI(
                 api_key=key.get_secret_value(),
-                base_url="https://api.openai.com/v1",
+                base_url=settings.base_url,
                 http_client=http,
                 timeout=settings.timeout_seconds,
                 max_retries=0,
@@ -196,9 +245,16 @@ async def build(corpus: Corpus, directory: Path, live: bool) -> dict[str, object
     settings = Settings.read()
     reuse = directory.exists()
     if reuse:
-        Collection.read(corpus, directory, require_vectors=True)
-    batches = [] if reuse else list(batched(corpus.texts.values(), 32))
-    allowance = sum(len(text.encode()) for batch in batches for text in batch)
+        Collection.read(corpus, directory, require_vectors=True, profile=settings)
+    local = settings.provider == "omlx"
+    # Leave space below the gateway's 4 MiB JSON response ceiling.
+    width = min(32, 120_000 // settings.dimensions) if local else 32
+    texts = tuple(corpus.texts.values())
+    batches = [] if reuse else list(batched(texts, width - int(local)))
+    if local:
+        for i in range(1, len(batches)):
+            batches[i] = (texts[0], *batches[i])
+    allowance = sum(settings.allowance(batch) for batch in batches)
     report = {
         "preview": not live,
         "reused": reuse,
@@ -225,10 +281,15 @@ async def build(corpus: Corpus, directory: Path, live: bool) -> dict[str, object
                     raise errors.exceptions[0] from None
                 raise
             matrices.extend(task.result() for task in pending)
-    publish(corpus, directory, np.concatenate(matrices))
+    if local:
+        for i in range(1, len(matrices)):
+            if matrices[i][0] @ matrices[0][0] < 0.999:
+                raise ProviderError("Embedding model changed during build.")
+            matrices[i] = matrices[i][1:]
+    publish(corpus, directory, np.concatenate(matrices), profile=settings)
     return {
         **report,
         "requests": provider.requests,
         "tokens": provider.tokens,
-        "estimated_usd": str(provider.estimated_usd),
+        "estimated_usd": None if local else str(provider.estimated_usd),
     }

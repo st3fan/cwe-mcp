@@ -1,6 +1,5 @@
 """Stateless MCP over HTTP. The access boundary also covers health and routing errors."""
 
-import os
 import re
 from hmac import compare_digest
 from ipaddress import IPv4Address, IPv6Address
@@ -17,6 +16,7 @@ from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
 from .classifier import Classifier
+from .provider import Provider
 from .server import MAX_MESSAGE_BYTES
 from .web import WebPage
 from .web_limits import WebSettings
@@ -34,8 +34,10 @@ class HTTPSettings(BaseSettings):
     @model_validator(mode="after")
     def check_access(self) -> Self:
         token = self.bearer_token.get_secret_value()
-        if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) or token == os.getenv(
-            "OPENAI_API_KEY"
+        provider = Provider()
+        if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) or self.bearer_token in (
+            provider.openai_api_key,
+            provider.omlx_api_key,
         ):
             raise ValueError("Supply a distinct bearer token")
         label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"

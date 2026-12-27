@@ -10,10 +10,13 @@ uv run --locked python distribution/check_image.py
 
 The last command needs Docker Compose and a free loopback port 8000. It checks
 both launch methods with synthetic credentials and an MCP client. First it tests
-the unmodified image. For paid operations only, the test mounts a simulated
-transport read-only and maps the OpenAI hostname to loopback. The fixture
-returns the bundled CWE-532 vector, then ranks two retrieved candidates for a
-separate synthetic report. Neither the fixture nor its Compose override ships.
+the unmodified image. For inference, the test mounts a simulated transport
+read-only and maps the OpenAI hostname to loopback. The OpenAI fixture uses the
+bundled CWE-532 vector. The [oMLX configuration](../ABOUT.md#run-with-omlx)
+builds a separate index with synthetic vectors in a disposable volume, then
+serves it read-only. The harness checks search and classification over HTTP and
+stdio and submits a synthetic report through the opt-in page. Neither provider
+receives live requests. The test transport is never copied into the image.
 
 No build step needs credentials. The Dockerfile pins Python and uv by image
 index digest, installs locked runtime wheels, builds the application offline
@@ -66,7 +69,9 @@ For deployments, record the known-good multi-platform digest and use
 reference, run `docker compose pull` and `docker compose up -d --wait`, then
 repeat the [authenticated lookup](../ABOUT.md#run-with-docker). To roll back,
 restore the previous reference and repeat. With `docker run`, pull the chosen
-digest, stop the old container and recreate it. Data travels with the image.
+digest, stop the old container and recreate it. The default data travels with
+the image. For oMLX, keep the matching index volume and model revision for
+rollback. A new catalog or embedding profile needs a separate index build.
 
 ## Before announcing a public image
 

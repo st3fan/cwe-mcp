@@ -236,5 +236,5 @@ async def search(
         if collection.vectors is None:
             raise SearchError("A complete hybrid index is required.")
         async with session(Settings.read()) as provider:
-            vector = (await provider.embed((query.text,)))[0]
+            vector = await provider.query(collection, query.text)
     return rank(collection, query, mode, limit, candidates=candidates, vector=vector)

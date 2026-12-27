@@ -8,6 +8,7 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       - OPENAI_API_KEY
+      - CWE_MCP_PROVIDER
       - CWE_MCP_BEARER_TOKEN
       - CWE_MCP_HTTP_ALLOWED_HOSTS
       - CWE_MCP_HTTP_ALLOWED_ORIGINS

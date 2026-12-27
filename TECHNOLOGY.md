@@ -8,7 +8,7 @@
 
 ## Packaging and deployment
 
-- Distribute one self-contained Docker image through GitHub Container Registry. Support `docker run` and use Docker Compose for self-hosted deployments. With credentials supplied, the image must run without volume mounts, a setup job or additional local services.
+- Distribute one Docker image through GitHub Container Registry. Support `docker run` and use Docker Compose for self-hosted deployments. With credentials supplied, the default OpenAI deployment must run without volume mounts, a setup job or additional local services. Opt-in oMLX deployments use an operator-managed inference server and a matching, separately built index mounted read-only.
 - Read runtime settings and secrets exclusively from environment variables. Do not read application configuration files, commit secrets or bake credentials into images.
 - Keep request handling stateless. Do not persist submissions or classification histories. Use ordinary files for catalog data and indexes. Avoid databases, vector stores, brokers, distributed queues and Kubernetes.
 
@@ -17,7 +17,7 @@
 - Support local stdio under the launching user's permissions and Streamable HTTP through FastMCP. Require a configured bearer token on every HTTP MCP request, including local requests. Refuse to serve HTTP MCP without a token. Do not offer OAuth or anonymous MCP access. Validate HTTP origins and require HTTPS for remote access, with TLS termination handled by the deployment.
 - Disable both the public page and its submission handler by default. Expose them only when an operator explicitly enables the web interface through an environment variable. This opt-in allows anonymous classification without granting access to MCP tools or exposing server credentials.
 - Serve a single HTML page using Starlette, Jinja2, CSS and minimal JavaScript. Call the engine on the server. Avoid a separate frontend build or general-purpose REST API.
-- Bound request sizes, concurrency and model usage. Apply configurable in-memory rate limits to anonymous submissions because the operator pays for model calls. Warn visitors against submitting confidential information and disclose what goes to OpenAI for embedding and reasoning.
+- Bound request sizes, concurrency and model usage. Apply configurable in-memory rate limits to anonymous submissions. Warn visitors against submitting confidential information and disclose what goes to the selected provider for embedding and reasoning.
 - Treat submissions, retrieved content and model output as untrusted data. Keep data separate from instructions and give the model no unnecessary tools or system access. Exclude descriptions, source code, prompts and credentials from logs and telemetry by default.
 
 ## Catalog and retrieval
@@ -29,7 +29,7 @@
 
 ## Model integration and classification integrity
 
-- Use Pydantic AI for reasoning, structured outputs and validation. Use its embedding support or the official OpenAI Python SDK for embeddings. Use only official OpenAI APIs initially, with no provider fallback, local inference or GPU requirement.
+- Use Pydantic AI for reasoning, structured outputs and validation and the official OpenAI Python SDK for embeddings. Use one provider for both APIs: OpenAI by default or an explicitly selected oMLX server, directly or through oMLX Gateway. Use Responses and embeddings only, without redirects or fallback. Never host models or require a GPU in CWE-MCP.
 - Configure reasoning and embedding models independently. Make timeouts, retries and request limits configurable. Keep provider-specific payloads outside the engine and use Pydantic AI's provider abstractions rather than a custom model framework.
 - Validate recommendations deterministically against the retrieved entries and MITRE's mapping guidance. Never return invented identifiers. Reject deprecated or prohibited mappings and cite the authoritative entries and catalog version.
 - Prefer the most specific supported underlying weakness over its consequences. Explain recommendations, distinguish alternatives from coexisting weaknesses and abstain when evidence is insufficient. Do not treat model scores as calibrated probabilities.

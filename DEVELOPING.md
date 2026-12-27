@@ -113,6 +113,9 @@ sparse Lucene BM25 scores, without executable serialization.
 
 ## Preview a hybrid index
 
+These examples use the default OpenAI provider. For oMLX use the
+[local model and index settings](ABOUT.md#run-with-omlx) instead.
+
 Choose a fresh path. Previewing sends nothing, needs no credentials and
 writes no files. Set the rate and its date from [OpenAI pricing](https://developers.openai.com/api/docs/pricing/)
 to see a dollar estimate. The following values illustrate a single build:
@@ -136,7 +139,7 @@ ordered vector hashes to the same rows as BM25. A repeat build verifies and
 reuses the collection. A keyword-only directory cannot pass hybrid checks.
 
 All embedding limits use the `CWE_MCP_EMBEDDING_` prefix, independently of
-reasoning. `MODEL` and `DIMENSIONS` currently accept only `text-embedding-3-small`
+reasoning. In OpenAI mode `MODEL` and `DIMENSIONS` accept only `text-embedding-3-small`
 and 1536. Changing either requires explicit support and a new index. Live
 requests require dated pricing and `MAX_USD`. Each batch contains up to 32
 rows (128 KiB total). `CONCURRENCY` defaults to 1 (maximum 4), `MAX_REQUESTS`

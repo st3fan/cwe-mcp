@@ -64,6 +64,8 @@ class Provider:
         self.calls: list[httpx2.Request] = []
         self.output = json.dumps(ANSWER)
         self.statuses: list[int] = []
+        self.envelope: dict[str, object] = {}
+        self.drift = False
         self.wait = asyncio.Event()
         self.started = asyncio.Event()
         self.wait.set()
@@ -72,19 +74,28 @@ class Provider:
         self.calls.append(request)
         status = self.statuses.pop(0) if self.statuses else 200
         if status != 200:
-            return httpx2.Response(status, json={"error": {"message": "private error"}})
+            return httpx2.Response(
+                status,
+                headers={"Location": "https://api.openai.com/v1/responses"},
+                json={"error": {"message": "private error"}},
+            )
+        body = json.loads(request.content)
         if request.url.path == "/v1/embeddings":
+            vectors = np.eye(len(body["input"]), 1536)
+            if self.drift:
+                vectors[0] = vectors[1]
             return httpx2.Response(
                 200,
                 json={
                     "object": "list",
-                    "model": "text-embedding-3-small",
+                    "model": body["model"],
                     "data": [
                         {
                             "object": "embedding",
-                            "index": 0,
-                            "embedding": [1.0] + [0.0] * 1535,
+                            "index": i,
+                            "embedding": vector.tolist(),
                         }
+                        for i, vector in enumerate(vectors)
                     ],
                     "usage": {"prompt_tokens": 1, "total_tokens": 1},
                 },
@@ -97,7 +108,7 @@ class Provider:
                 "id": "resp_test",
                 "object": "response",
                 "created_at": 1234567890,
-                "model": "gpt-5.4",
+                "model": body["model"],
                 "status": "completed",
                 "output": [
                     {
@@ -119,6 +130,7 @@ class Provider:
                     "output_tokens": 21,
                     "total_tokens": 144,
                 },
+                **self.envelope,
             },
         )
 
@@ -128,6 +140,112 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> Provider:
     fake = Provider()
     monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", fake.respond)
     return fake
+
+
+@pytest.fixture
+def local_index(
+    collection: Collection,
+    tmp_path: Path,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    directory = tmp_path / "local"
+    for name, value in {
+        "CWE_MCP_INDEX_DIR": str(directory),
+        "CWE_MCP_PROVIDER": "omlx",
+        "OMLX_BASE_URL": "https://private.example:9443/v1/",
+        "OMLX_API_KEY": "private-local",
+        "CWE_MCP_EMBEDDING_MODEL": "Mac/embed",
+        "CWE_MCP_EMBEDDING_REVISION": "r1",
+        "CWE_MCP_EMBEDDING_DIMENSIONS": "1536",
+        "CWE_MCP_REASONING_MODEL": "Mac/chat",
+        "OPENAI_PROJECT_ID": "private-project",
+    }.items():
+        monkeypatch.setenv(name, value)
+    build = CliRunner().invoke(
+        app, ["index", "build", "--version", "5.1", "--mode", "hybrid", "--live"]
+    )
+    assert build.exit_code == 0, build.output
+    assert "private" not in build.output + (directory / "manifest.json").read_text()
+    assert json.loads(build.output)["estimated_usd"] is None
+    return directory
+
+
+def test_local_classifier(
+    local_index: Path, provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    assert "oMLX" in runner.invoke(app, ["classify"]).stderr
+    result = runner.invoke(app, ["classify", "--live"], input=REPORT.model_dump_json())
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["ranked"][0]["id"] == 2
+    build, embed, reason = provider.calls
+    for request, path in zip(
+        provider.calls, ["embeddings", "embeddings", "responses"], strict=True
+    ):
+        assert str(request.url) == f"https://private.example:9443/v1/{path}"
+        assert request.headers["authorization"] == "Bearer private-local"
+        assert "openai-project" not in request.headers
+    batch = json.loads(build.content)
+    assert batch["truncation"] is False
+    rows = batch["input"]
+    assert len(rows) == 6 and rows[0].startswith("First\n")
+    query = json.loads(embed.content)
+    assert (
+        set(query) == {"model", "input", "encoding_format", "truncation"}
+        and query["truncation"] is False
+        and query["model"] == "Mac/embed"
+    )
+    assert query["input"][0] == rows[0]
+    assert query["input"][1].endswith("\nQuery: " + REPORT.description + " Minimal.")
+    body = json.loads(reason.content)
+    assert body["model"] == "Mac/chat" and body["store"] is False
+    assert not body.get("tools") and not body.get("previous_response_id")
+    assert body["text"]["format"]["strict"] and body["temperature"] == 0
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    for name, value in [
+        ("CWE_MCP_INDEX_DIR", str(local_index.parent / "index")),
+        ("CWE_MCP_EMBEDDING_MODEL", "Mac/other"),
+        ("CWE_MCP_EMBEDDING_REVISION", "r2"),
+        ("CWE_MCP_EMBEDDING_MAX_INPUT_TOKENS", "120"),
+        ("OMLX_API_KEY", ""),
+        ("OMLX_BASE_URL", "https://api.openai.com/v1"),
+        ("OMLX_BASE_URL", "http://private.example/v1"),
+        ("OMLX_BASE_URL", "https://private.example/v1?secret"),
+        ("CWE_MCP_PROVIDER", "unknown"),
+    ]:
+        with monkeypatch.context() as patch:
+            patch.setenv(name, value)
+            failed = runner.invoke(
+                app, ["catalog", "search", "--mode", "semantic"], input="private report"
+            )
+            assert failed.exit_code == 1 and "private" not in failed.output
+    assert len(provider.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "failure", ["drift", "redirect", "schema", "status", "usage", "model", "error"]
+)
+def test_local_failure_never_falls_back(
+    local_index: Path, provider: Provider, failure: str
+) -> None:
+    provider.calls.clear()
+    if failure == "drift":
+        provider.drift = True
+    elif failure in {"redirect", "schema"}:
+        provider.statuses = [200, 307 if failure == "redirect" else 400]
+    else:
+        provider.envelope = {
+            failure: {"input_tokens": 123} if failure == "usage" else "private-invalid"
+        }
+    result = CliRunner().invoke(
+        app, ["classify", "--live"], input=REPORT.model_dump_json()
+    )
+    assert (
+        result.exit_code == 1 and not result.stdout and "private" not in result.stderr
+    )
+    assert len(provider.calls) == (1 if failure == "drift" else 2)
+    assert all(request.url.host == "private.example" for request in provider.calls)
 
 
 def test_grounded_request_and_empty_search(
@@ -142,6 +260,7 @@ def test_grounded_request_and_empty_search(
     assert isinstance(result, Answer) and result.ranked[0].name == "Second"
     embed, reason = provider.calls
     assert str(embed.url) == "https://api.openai.com/v1/embeddings"
+    assert "truncation" not in json.loads(embed.content)
     assert json.loads(embed.content)["input"] == [REPORT.description + " Minimal."]
     assert str(reason.url) == "https://api.openai.com/v1/responses"
     body = json.loads(reason.content)

@@ -20,7 +20,9 @@ if __name__ == "__main__":
         if name.upper().startswith("CWE_MCP_")
     }
     model = settings.get("CWE_MCP_REASONING_MODEL", "gpt-5.4-mini")
-    if model == "gpt-5.4-mini":
+    if settings.get("CWE_MCP_PROVIDER", "openai") != "openai":
+        defaults = {}
+    elif model == "gpt-5.4-mini":
         defaults |= {
             "CWE_MCP_REASONING_MODEL": model,
             "CWE_MCP_REASONING_PRICING_DATE": "2026-12-26",
