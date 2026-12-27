@@ -52,6 +52,8 @@ async def respond(
     report = json.loads(body["input"][0]["content"])
     assert "private-report" in report["description"]
     assert {532, 779} <= {c["id"] for c in report["candidates"]}
+    if report["description"].endswith("private-failure"):
+        return httpx2.Response(503, text="private-provider-response")
     output = json.dumps(
         {
             "missing_evidence": None,

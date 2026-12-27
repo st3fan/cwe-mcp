@@ -253,6 +253,33 @@ logging protections at the proxy. Preserve the public Host and Origin. Form
 posts require a matching HTTPS origin (HTTP also works on loopback); adding
 an MCP origin does not grant cross-origin form access.
 
+#### Troubleshoot a 502 on submission
+
+Run `docker compose logs cwe-mcp` and look for a line like
+`Web classification failed: retrieval_failure.` The browser shows a generic
+error. The server writes only the category to stderr, without the report,
+provider response or credentials.
+
+| Category | What to check |
+| --- | --- |
+| `retrieval_failure` | Embedding service and hybrid search |
+| `provider_failure` | Reasoning service and access to the selected model |
+| `invalid_output` | Whether the model returned a valid, supported mapping |
+| `limit_reached` | Request, time, token and cost limits |
+| `configuration_error` | Embedding and reasoning settings |
+| `unknown` | The classifier returned an unrecognized error code |
+
+These categories narrow down the failure. A missing line alone does not prove
+that a proxy returned the 502. To bypass the browser and proxy, you can run
+this separate check inside the container. **It sends a synthetic report to
+the configured provider and may incur charges.**
+
+```sh
+docker compose exec -T cwe-mcp python entrypoint.py classify --live <<'EOF'
+{"description":"The audit log records plaintext passwords."}
+EOF
+```
+
 ### External processing and cost
 
 Keyword queries stay local. Semantic and hybrid
