@@ -20,7 +20,7 @@ from . import embeddings
 from .catalog import CatalogLookup, parse_identifier
 from .classification import ClassificationError, Report, Result
 from .classifier import Classifier
-from .index import Collection, SearchError
+from .index import SearchError
 from .search import MAX_QUERY_BYTES, Query, Results, search
 
 MAX_MESSAGE_BYTES = 64 * 1024
@@ -58,9 +58,9 @@ class ToolBoundary(Middleware):
             raise ToolError("Invalid arguments. Check the tool input schema.") from None
 
 
-def tools(collection: Collection) -> FastMCP:
+def tools(classifier: Classifier) -> FastMCP:
+    collection = classifier.collection
     catalog = collection.catalog
-    classifier = Classifier(collection)
     embedding = classifier.embedding
     embedding.require_live()
     reserve = embedding.cost(MAX_QUERY_BYTES)
@@ -68,7 +68,6 @@ def tools(collection: Collection) -> FastMCP:
         raise SearchError("Embedding budget must cover one 4096-byte query.")
     if classifier.settings.reserve > classifier.settings.max_usd:
         raise ClassificationError("limit_reached")
-    paid = asyncio.Semaphore(classifier.settings.concurrency)
     server = FastMCP(
         "cwe-mcp",
         middleware=[ToolBoundary(Limits().tool_concurrency)],
@@ -98,7 +97,7 @@ def tools(collection: Collection) -> FastMCP:
         try:
             if mode == "keyword" or not Query.parse(query).needs_vector:
                 return await search(collection, query, limit, mode)
-            async with admit(paid):
+            async with admit(classifier.paid_slots):
                 return await search(collection, query, limit, mode)
         except embeddings.EmbeddingLimit:
             raise ToolError("limit_reached: check embedding limits.") from None
@@ -127,8 +126,7 @@ def tools(collection: Collection) -> FastMCP:
                 "Expected nonblank report fields without NUL, at most 4096 UTF-8 bytes combined."
             ) from None
         try:
-            async with admit(paid):
-                return await classifier.classify(report)
+            return await classifier.classify(report)
         except ClassificationError as exc:
             messages = {
                 "busy": "retry later.",

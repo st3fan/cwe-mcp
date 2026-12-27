@@ -64,12 +64,13 @@ class Classifier:
             self.embedding = embeddings.Settings.read()
         except ValidationError, SearchError:
             raise ClassificationError("configuration_error") from None
-        self._slots = asyncio.Semaphore(self.settings.concurrency)
+        # Paid searches and classifications share this process-wide capacity.
+        self.paid_slots = asyncio.Semaphore(self.settings.concurrency)
 
     async def classify(self, report: Report) -> Result:
-        if self._slots.locked():
+        if self.paid_slots.locked():
             raise ClassificationError("busy")
-        async with self._slots:
+        async with self.paid_slots:
             reasoner = Reasoner(self.settings)
             try:
                 async with asyncio.timeout(self.settings.max_seconds):

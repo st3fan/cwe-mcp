@@ -125,14 +125,16 @@ def serve() -> None:
     )
     logging.disable(logging.CRITICAL)
     from .classification import ClassificationError
+    from .classifier import Classifier
     from .index import Collection, Corpus, SearchError
 
     try:
         from .server import run_stdio, tools
 
-        server = tools(
+        classifier = Classifier(
             Collection.read(Corpus.read(release), directory, require_vectors=True)
         )
+        server = tools(classifier)
         if transport == "http":
             from .server_http import run_http
 
