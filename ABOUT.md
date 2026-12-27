@@ -68,11 +68,28 @@ header logging. Keep the probe's loopback Host alongside the public authority:
 export CWE_MCP_HTTP_ALLOWED_HOSTS='["cwe.example.org","127.0.0.1:8000"]'
 ```
 
+For the README Compose examples, add this line to the service's existing
+`environment` list instead:
+
+```yaml
+- 'CWE_MCP_HTTP_ALLOWED_HOSTS=["cwe.example.org","127.0.0.1:8000"]'
+```
+
+In a deployment dashboard, enter only `["cwe.example.org","127.0.0.1:8000"]`
+as the value, without surrounding single quotes. Host entries have no scheme
+or path. The web form already requires a matching origin. You don't need to
+set `CWE_MCP_HTTP_ALLOWED_ORIGINS` to enable it.
+
 Include a nonstandard external port in the public authority if clients send it.
 Set `CWE_MCP_HTTP_ALLOWED_ORIGINS` only for trusted, exact origins. Compose
 forwards only the variables listed under `environment`. Add any overrides to
 that list or use the repository's [compose.yaml](compose.yaml). With `docker run`,
 add `-e NAME` for each override.
+
+If `serve` rejects an HTTP, web or tool limit setting, it names the first
+invalid variable and gives the expected format without printing its value.
+Omit optional limits to use their defaults. An empty string such as
+`CWE_MCP_WEB_CONCURRENCY=` is not a valid integer.
 
 ## Catalog index cache
 

@@ -303,26 +303,44 @@ def endpoint(environment: dict[str, str], web_enabled: bool) -> Iterator[str]:
 
 
 @pytest.mark.parametrize(
-    "settings",
+    "name,value,hint",
     [
-        {},
-        {"CWE_MCP_WEB_ENABLED": "true"},
-        {"CWE_MCP_BEARER_TOKEN": TOKEN, "CWE_MCP_WEB_ENABLED": "invalid"},
-        {"CWE_MCP_BEARER_TOKEN": TOKEN, "CWE_MCP_WEB_MAX_PER_DAY": "0"},
+        ("BEARER_TOKEN", None, "required"),
+        ("BEARER_TOKEN", "private-fake-key", "distinct"),
+        ("HTTP_ALLOWED_HOSTS", "private.example", "JSON array"),
+        ("HTTP_ALLOWED_HOSTS", '["https://private.example"]', "scheme"),
+        ("HTTP_ALLOWED_ORIGINS", '["https://private.example/secret"]', "path"),
+        ("WEB_ENABLED", "private-invalid", "true or false"),
+        ("WEB_CONCURRENCY", "", "1 to 16"),
+        ("WEB_MAX_PER_DAY", "0", "1 to 100000"),
+        ("TOOL_CONCURRENCY", "129", "1 to 128"),
     ],
 )
 def test_http_rejects_invalid_settings(
-    environment: dict[str, str], settings: dict[str, str]
+    environment: dict[str, str], tmp_path: Path, name: str, value: str | None, hint: str
 ) -> None:
+    environment.update(
+        CWE_MCP_TRANSPORT="http",
+        CWE_MCP_WEB_ENABLED="true",
+        CWE_MCP_INDEX_ON_STARTUP="true",
+        CWE_MCP_INDEX_DIR=str(tmp_path / "cold"),
+    )
+    key = f"CWE_MCP_{name}"
+    if value is not None:
+        environment["CWE_MCP_BEARER_TOKEN"] = TOKEN
+        environment[key] = value
     result = subprocess.run(
-        [CLI, "serve"],
-        env=environment | {"CWE_MCP_TRANSPORT": "http"} | settings,
+        [sys.executable, SIMULATOR, "serve"],
+        env=environment,
         check=False,
         capture_output=True,
         text=True,
         timeout=15,
     )
-    assert result.returncode and "CWE_MCP_BEARER_TOKEN" in result.stderr
+    assert result.returncode and not result.stdout
+    assert result.stderr.startswith(key + ":") and hint in result.stderr
+    assert "private" not in result.stderr and "Traceback" not in result.stderr
+    assert not (tmp_path / "calls").exists()
 
 
 @pytest.mark.parametrize("web_enabled", [False, True])
