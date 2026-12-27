@@ -19,6 +19,7 @@ URL = "http://127.0.0.1:8000"
 KEY = "private-key-marker"
 TOKEN = "private-bearer-marker"
 SECRETS = {"OPENAI_API_KEY": KEY, "CWE_MCP_BEARER_TOKEN": TOKEN}
+REPORT = "The audit log stores plaintext passwords for every successful login. private-report"
 MODEL = {"CWE_MCP_REASONING_MODEL": "custom-model"}
 RATES = {
     "CWE_MCP_REASONING_INPUT_USD_PER_MILLION": "0.5",
@@ -168,6 +169,9 @@ async def check_http() -> None:
     async with httpx.AsyncClient(base_url=URL, trust_env=False) as http:
         for path in ("/", "/healthz", "/mcp"):
             assert (await http.get(path)).status_code == 401
+        assert (
+            await http.post("/", headers={"Origin": URL}, data={"description": REPORT})
+        ).status_code == 401
         assert (await http.post("/mcp", content="private-input")).status_code == 401
         http.headers["Authorization"] = f"Bearer {TOKEN}"
         assert (await http.get("/")).status_code == 404
@@ -179,6 +183,25 @@ async def check_http() -> None:
         for host in ("127.0.0.1:8000", "cwe.example.org"):
             response = await http.get("/healthz", headers={"Host": host})
             assert response.status_code == 200 and response.text == "ready"
+
+
+async def check_web() -> None:
+    async with httpx.AsyncClient(base_url=URL, trust_env=False) as http:
+        page = await http.get("/")
+        assert (
+            page.status_code == 200
+            and "OpenAI" in page.text
+            and "private-" not in page.text
+        )
+        for auth in ({}, {"Authorization": "Bearer wrong"}):
+            assert (await http.get("/healthz", headers=auth)).status_code == 401
+            assert (await http.post("/mcp", headers=auth)).status_code == 401
+        http.headers["Origin"] = URL
+        answer = await http.post("/", data={"description": REPORT})
+        assert answer.status_code == 200 and "private-" not in answer.text
+        assert answer.text.index("CWE-532:") < answer.text.index("CWE-779:")
+        limited = await http.post("/", data={"description": REPORT})
+        assert limited.status_code == 429 and int(limited.headers["Retry-After"]) > 600
 
 
 async def check_stdio() -> None:
@@ -222,10 +245,7 @@ async def check_tools(*, simulated: bool = False) -> None:
             )
         result = await client.call_tool(
             "classify_vulnerability",
-            {
-                "description": "The audit log stores plaintext passwords for every successful login. private-report",
-                "live": True,
-            },
+            {"description": REPORT, "live": True},
         )
         data = result.structured_content
         assert (
@@ -278,7 +298,12 @@ def check_launch() -> None:
             | {"CWE_MCP_REASONING_PRICING_DATE": "2026-12-26"}
         ):
             asyncio.run(check_http())
-        with launch(SECRETS, simulated=True):
+        with launch(
+            SECRETS | {"CWE_MCP_WEB_ENABLED": "true", "CWE_MCP_WEB_MAX_PER_DAY": "1"},
+            simulated=True,
+        ):
+            asyncio.run(check_web())
+            # Exhausting anonymous quota must not disable paid MCP tools.
             asyncio.run(check_tools(simulated=True))
 
 

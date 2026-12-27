@@ -222,6 +222,39 @@ adds retrieval and checks every choice against the catalog. Review both budgets
 before requesting approval for a paid run. Only `--live` opts in. The `uv`
 flag `--offline` controls package downloads, not the program's network access.
 
+## Test the web interface offline
+
+Run `uv run --locked pytest tests/test_server.py` to exercise HTTP with the
+form disabled and enabled. The tests use a small catalog, fake credentials
+and a simulated OpenAI transport. They verify MCP authentication in both
+modes, form limits, escaped output, cancellation and recovery. The
+[image checks](distribution/README.md) repeat the opt-in and quota checks
+with Docker and Compose on the full catalog.
+
+For a browser check after building `cwe-mcp:test`, use the test-only override
+from the repository root. It mounts a simulated provider and maps the OpenAI
+hostname to loopback. Never use the override for a deployment.
+
+```sh
+export CWE_MCP_IMAGE=cwe-mcp:test CWE_MCP_WEB_ENABLED=true
+export OPENAI_API_KEY=example-key CWE_MCP_BEARER_TOKEN=example-token
+docker compose -f compose.yaml -f distribution/compose.simulated.yaml up -d --wait
+```
+
+Open `http://127.0.0.1:8000/`. The fixture expects this exact synthetic report:
+
+> The audit log stores plaintext passwords for every successful login. private-report
+
+Use Tab and Enter to submit. Check that CWE-532 appears before CWE-779, that
+**Edit report** restores the input and that **Classify another** clears it.
+Check a narrow window as well. Stop the test containers and clear the example
+settings when finished:
+
+```sh
+docker compose -f compose.yaml -f distribution/compose.simulated.yaml down
+unset OPENAI_API_KEY CWE_MCP_BEARER_TOKEN CWE_MCP_IMAGE CWE_MCP_WEB_ENABLED
+```
+
 ## Contributor checks
 
 Run these from the repository root with Python 3.15. GitHub Actions runs the
