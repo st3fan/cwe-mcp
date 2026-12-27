@@ -33,7 +33,7 @@ async def respond(
             (root / "cancelled").touch()
             raise
     if reasoning:
-        ranked = [
+        ranked: list[dict[str, object]] = [
             {
                 "id": 999 if text == "private invalid" else 2,
                 "role": "primary",
@@ -47,6 +47,9 @@ async def respond(
                 "review_justification": "The context supports the variant.",
             },
         ]
+        if text == "private markup XYZ":
+            ranked[0]["explanation"] = "<script>alert(1)</script>"
+            ranked[1]["role"] = "coexisting"
         missing = "Which check failed?" if text == "private unclear" else None
         output = json.dumps(
             {"ranked": [] if missing else ranked, "missing_evidence": missing}

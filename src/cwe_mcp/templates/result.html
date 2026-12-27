@@ -1,0 +1,23 @@
+{% if result.outcome == 'answered' %}
+  {% for item in result.ranked %}
+    <article class="result {{ item.role }}">
+      <div class="tag">{{ {'primary': 'Primary match', 'alternative': 'Alternative', 'coexisting': 'Coexisting weakness'}[item.role] }}</div>
+      <h2 {% if loop.first %}id="first"{% endif %}>CWE-{{ item.id }}: {{ item.name }}</h2>
+      <p>{{ item.explanation }}</p>
+      {% if item.review_justification %}
+        <p><strong>Mapping review:</strong> {{ item.review_justification }}</p>
+      {% endif %}
+      <a href="{{ item.url }}" target="_blank" rel="noreferrer">View CWE-{{ item.id }} on MITRE <svg aria-hidden="true"><use href="#out"/></svg></a>
+    </article>
+  {% endfor %}
+{% elif result.outcome == 'abstained' %}
+  <div class="result">
+    <h2 id="first">More detail needed</h2>
+    <p>{{ result.missing_evidence }}</p>
+  </div>
+{% else %}
+  <div class="result">
+    <h2 id="first">No eligible matches found</h2>
+    <p>Try describing the underlying weakness and the behavior you expected.</p>
+  </div>
+{% endif %}

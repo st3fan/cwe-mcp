@@ -5,6 +5,7 @@
 !uv.lock
 !src/cwe_mcp/*.py
 !src/cwe_mcp/CWE-TERMS.txt
+!src/cwe_mcp/templates/*
 !distribution/bundle.py
 !distribution/bundle.sha256
 !distribution/entrypoint.py
