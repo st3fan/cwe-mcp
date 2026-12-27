@@ -12,12 +12,12 @@ classify reports over stdio or authenticated Streamable HTTP.
 
 The Linux AMD64 and ARM64 image includes CWE 5.1 and both search indexes.
 The default OpenAI deployment needs no volume, setup job or runtime download.
-For the [standalone Compose example](README.md#docker-compose), the image is
-already set. For `docker run` or the repository's [compose.yaml](compose.yaml),
-select the [published development image](https://github.com/st3fan/cwe-mcp/pkgs/container/cwe-mcp):
+The [standalone Compose examples](README.md#docker-compose) and the repository's
+[compose.yaml](compose.yaml) use the latest stable release. For `docker run`,
+select the same [published image](https://github.com/st3fan/cwe-mcp/pkgs/container/cwe-mcp):
 
 ```sh
-export CWE_MCP_IMAGE=ghcr.io/st3fan/cwe-mcp:develop
+export CWE_MCP_IMAGE=ghcr.io/st3fan/cwe-mcp:latest
 ```
 
 Alternatively, build from the repository root:
@@ -100,9 +100,11 @@ export CWE_MCP_EMBEDDING_MODEL=MacStudio/Qwen3-Embedding-0.6B-8bit
 export CWE_MCP_EMBEDDING_REVISION=qwen3-06b-8bit-r1
 ```
 
-From the repository root, [select or build an image](#run-with-docker) and use
-both Compose files for every command. The override selects oMLX, clears the
-OpenAI key and mounts a separate volume. Preview the work first:
+The [standalone oMLX example](README.md#local-via-omlx) needs only its own
+`compose.yaml`. If you're using the repository instead, [select or build an image](#run-with-docker)
+and use both Compose files for every command from the repository root. The
+override selects oMLX, clears the OpenAI key and mounts a separate volume.
+Preview the work first:
 
 ```sh
 export COMPOSE_FILE=compose.yaml:compose.omlx.yaml
@@ -152,7 +154,7 @@ docker compose up -d --wait
 ```
 
 Open `http://127.0.0.1:8000/` in a browser with JavaScript. For the short
-README example, add `- CWE_MCP_WEB_ENABLED` under `environment` first. With
+README examples, add `- CWE_MCP_WEB_ENABLED` under `environment` first. With
 `docker run`, include `-e CWE_MCP_WEB_ENABLED`. Set the variable to `false`
 and recreate the container to disable the page. Nothing changes for stdio,
 `/mcp` or `/healthz`. The HTTP server still requires a bearer token at startup.

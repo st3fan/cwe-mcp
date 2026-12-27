@@ -81,7 +81,7 @@ rollback. A new catalog or embedding profile needs a separate index build.
    reference with `docker buildx imagetools inspect "$CWE_MCP_IMAGE"`. Record
    the index digest and compare both Linux platform digests with the tested
    AMD64 and ARM64 builds. Pull anonymously on each platform.
-3. Run the [quick start](../README.md#docker-compose) using that image and
+3. Run the [OpenAI quick start](../README.md#openai) using that image and
    only the two credentials. Confirm healthy startup, authenticated lookup,
    anonymous denial and shutdown. Do not announce availability until these pass.
 

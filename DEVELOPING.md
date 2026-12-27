@@ -1,7 +1,7 @@
 # Developing cwe-mcp
 
 To run the server without building a catalog or indexes, use the
-[Docker Compose quick start](README.md#docker-compose). See the [usage guide](ABOUT.md)
+[OpenAI Compose quick start](README.md#openai). See the [usage guide](ABOUT.md)
 for MCP tools, authentication and classification.
 
 ## Install from source
