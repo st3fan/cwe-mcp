@@ -1,6 +1,6 @@
 # Developing cwe-mcp
 
-To run the server without building a catalog or indexes, use the
+To run the server with automatic catalog indexing, use the
 [OpenAI Compose quick start](README.md#openai). See the [usage guide](ABOUT.md)
 for MCP tools, authentication and classification.
 
@@ -76,7 +76,7 @@ build into a fresh root and verify lookup there before switching over.
 Keep downloaded and generated files out of Git.
 
 Maintainers can [assemble and verify the distribution bundle](distribution/README.md)
-offline from a catalog and its matching hybrid index.
+offline from the verified catalog alone.
 
 ## Search the catalog offline
 
@@ -138,7 +138,14 @@ no pickle or embedded header). The manifest binds model, dimensions and
 ordered vector hashes to the same rows as BM25. A repeat build verifies and
 reuses the collection. A keyword-only directory cannot pass hybrid checks.
 
-All embedding limits use the `CWE_MCP_EMBEDDING_` prefix, independently of
+For a profile-keyed cache, unset `CWE_MCP_INDEX_DIR` and set an absolute
+`CWE_MCP_INDEX_CACHE_DIR`. This leaves keyword search on `indexes/5.1`.
+`serve` can [build at startup](ABOUT.md#catalog-index-cache) with explicit
+opt-in. In source installs `CWE_MCP_BUILD_MAX_REQUESTS`, `CWE_MCP_BUILD_MAX_USD`
+and `CWE_MCP_BUILD_MAX_SECONDS` override the corresponding embedding limits
+for catalog builds only. Startup always sets retries to zero.
+
+Query embedding limits use the `CWE_MCP_EMBEDDING_` prefix, independently of
 reasoning. In OpenAI mode `MODEL` and `DIMENSIONS` accept only `text-embedding-3-small`
 and 1536. Changing either requires explicit support and a new index. Live
 requests require dated pricing and `MAX_USD`. Each batch contains up to 32
@@ -225,6 +232,13 @@ adds retrieval and checks every choice against the catalog. Review both budgets
 before requesting approval for a paid run. Only `--live` opts in. The `uv`
 flag `--offline` controls package downloads, not the program's network access.
 
+For [the pinned evaluation](https://github.com/st3fan/cwe-mcp/issues/54), keep
+the original image and index digests. A run on a newer image is a separate
+comparison. Preview and approve its OpenAI catalog build separately, record
+the image digest, catalog and hybrid manifest hashes, model and build cost,
+then mount that same volume at `/index:ro` for grounded runs and MCP checks
+with startup builds disabled. Do not count indexing against query budgets.
+
 ## Test the web interface offline
 
 Run `uv run --locked pytest tests/test_server.py` to exercise HTTP with the
@@ -236,12 +250,13 @@ with Docker and Compose on the full catalog.
 
 For a browser check after building `cwe-mcp:test`, use the test-only override
 from the repository root. It mounts a simulated provider and maps the OpenAI
-hostname to loopback. Never use the override for a deployment.
+hostname to loopback. Use a separate project so synthetic vectors cannot be
+reused by a deployment.
 
 ```sh
 export CWE_MCP_IMAGE=cwe-mcp:test CWE_MCP_WEB_ENABLED=true
 export OPENAI_API_KEY=example-key CWE_MCP_BEARER_TOKEN=example-token
-docker compose -f compose.yaml -f distribution/compose.simulated.yaml up -d --wait
+docker compose -p cwe-simulated -f compose.yaml -f distribution/compose.simulated.yaml up -d --wait
 ```
 
 Open `http://127.0.0.1:8000/`. The fixture expects this exact synthetic report:
@@ -254,7 +269,7 @@ Check a narrow window as well. Stop the test containers and clear the example
 settings when finished:
 
 ```sh
-docker compose -f compose.yaml -f distribution/compose.simulated.yaml down
+docker compose -p cwe-simulated -f compose.yaml -f distribution/compose.simulated.yaml down -v
 unset OPENAI_API_KEY CWE_MCP_BEARER_TOKEN CWE_MCP_IMAGE CWE_MCP_WEB_ENABLED
 ```
 

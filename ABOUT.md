@@ -10,14 +10,18 @@ classify reports over stdio or authenticated Streamable HTTP.
 
 ## Run with Docker
 
-The Linux AMD64 and ARM64 image includes CWE 5.1 and both search indexes.
-The default OpenAI deployment needs no volume, setup job or runtime download.
-The [standalone Compose examples](README.md#docker-compose) and the repository's
-[compose.yaml](compose.yaml) use the latest stable release. For `docker run`,
-select the same [published image](https://github.com/st3fan/cwe-mcp/pkgs/container/cwe-mcp):
+The Linux AMD64 and ARM64 image includes CWE 5.1 and a keyword index.
+**The examples opt in to building catalog embeddings on first start.** This
+sends public catalog text to your provider and can incur charges. Keep the
+[cache volume](#catalog-index-cache) across upgrades. For v0.1.0, see
+[migration and rollback](distribution/README.md#updates-and-rollback).
+
+The repository's [compose.yaml](compose.yaml) defaults to `latest`. Until the
+next release, select a `develop` image containing startup indexing, as in the
+[standalone Compose examples](README.md#docker-compose):
 
 ```sh
-export CWE_MCP_IMAGE=ghcr.io/st3fan/cwe-mcp:latest
+export CWE_MCP_IMAGE=ghcr.io/st3fan/cwe-mcp:develop
 ```
 
 Alternatively, build from the repository root:
@@ -33,6 +37,7 @@ the command line. Choose **one** launch method:
 
 ```sh
 docker run --rm --read-only -p 127.0.0.1:8000:8000 \
+  -v cwe-index:/index -e CWE_MCP_INDEX_ON_STARTUP=true \
   -e OPENAI_API_KEY -e CWE_MCP_BEARER_TOKEN "$CWE_MCP_IMAGE"
 ```
 
@@ -69,6 +74,55 @@ forwards only the variables listed under `environment`. Add any overrides to
 that list or use the repository's [compose.yaml](compose.yaml). With `docker run`,
 add `-e NAME` for each override.
 
+## Catalog index cache
+
+`CWE_MCP_INDEX_ON_STARTUP` defaults to `false` in the application. The Compose
+examples enable it. On a miss, `serve` verifies the catalog and configuration,
+locks the destination and stages the build as UID 10001. Only a complete,
+verified index becomes visible. Use trusted local storage with file locking
+and atomic rename. The root filesystem stays read-only. Never share this
+volume with untrusted writers or a simulated provider.
+
+The image sets `CWE_MCP_INDEX_CACHE_DIR=/index`. Each catalog digest, index
+format, preprocessing and library version, provider, embedding model, revision
+and dimension combination gets its own directory. A changed profile can cost
+another build. Switching back reuses the old index. Changing only the reasoning
+model or rotating credentials does not trigger a build. `docker compose down`
+keeps the volume; `down -v` deletes it. Docker run and Compose create different
+volume names unless you explicitly select the same one.
+
+With the repository Compose files, preview without inference or writes to the
+index, even when startup builds are enabled:
+
+```sh
+docker compose run --rm cwe-mcp index build --version 5.1 --mode hybrid
+```
+
+CWE 5.1 has 1,479 public rows. OpenAI takes 47 batches (under $0.009 reserved at
+the [example rate](#external-processing-and-cost)); the oMLX example takes 48.
+The image sets `CWE_MCP_BUILD_MAX_REQUESTS=64`, `CWE_MCP_BUILD_MAX_SECONDS=300`
+and, for OpenAI, `CWE_MCP_BUILD_MAX_USD=0.01`. These estimates are independent
+of query limits. Check your prices. Startup never retries provider requests.
+Allow time for the first build before connecting. Docker gives startup six
+minutes; extend the health check start period if increasing the build timeout.
+
+For strictly offline startup or a short stdio timeout, **build explicitly**
+with permission to contact the provider, then mount the cache read-only:
+
+```sh
+CWE_MCP_INDEX_ACCESS=rw docker compose run --rm cwe-mcp \
+  index build --version 5.1 --mode hybrid --live
+export CWE_MCP_INDEX_ON_STARTUP=false CWE_MCP_INDEX_ACCESS=ro
+docker compose up -d --wait
+```
+
+In the standalone examples edit the flag and add `:ro` to the mount after the
+build. Without opt-in a missing index stops startup. A failed or interrupted
+provider call may still cost money. Fix the cause and rerun the explicit build
+above to authorize another attempt. Startup will not retry it automatically.
+For a corrupt or incompatible index restore a trusted backup or choose a fresh
+volume. No health check, query or report triggers a build or enters the cache.
+
 ## Run with oMLX
 
 Use your own [oMLX](https://github.com/jundot/omlx) server or
@@ -103,20 +157,11 @@ export CWE_MCP_EMBEDDING_REVISION=qwen3-06b-8bit-r1
 The [standalone oMLX example](README.md#local-via-omlx) needs only its own
 `compose.yaml`. If you're using the repository instead, [select or build an image](#run-with-docker)
 and use both Compose files for every command from the repository root. The
-override selects oMLX, clears the OpenAI key and mounts a separate volume.
-Preview the work first:
+override selects oMLX and clears the OpenAI key. The same [cache policy](#catalog-index-cache)
+applies to both providers. The first start sends the public catalog to oMLX:
 
 ```sh
 export COMPOSE_FILE=compose.yaml:compose.omlx.yaml
-docker compose run --rm cwe-mcp index build --version 5.1 --mode hybrid
-```
-
-The next command **sends the public catalog to oMLX**. Only this one-time
-build needs write access. Normal startup verifies the result offline and
-mounts it read-only. The HTTP client setup and optional page are unchanged.
-
-```sh
-CWE_MCP_INDEX_ACCESS=rw docker compose run --rm cwe-mcp index build --version 5.1 --mode hybrid --live
 docker compose up -d --wait
 ```
 
@@ -137,10 +182,8 @@ including the Qwen query instruction when present.
 The 1,479 rows take 48 requests with the reference profile. Each subsequent
 batch and query includes the first public row to check for a changed vector
 space. This check cannot identify every model change. Never reuse an alias for
-new weights without changing the revision. For a different embedding profile
-or catalog, build in a fresh Compose project (`COMPOSE_PROJECT_NAME`) or index
-directory. Stop the old service before reusing its port. `docker compose down`
-retains the index. Changing just the reasoning model needs no rebuild.
+new weights without changing the revision. If your server exposes a different
+embedding profile, change the settings and recreate the container.
 
 ### Optional web page
 
@@ -207,8 +250,7 @@ and reasoning. Only submit authorized data. In OpenAI mode the image uses these 
 | Reasoning | `gpt-5.4-mini` | $0.75 / $4.50 | $0.04 |
 
 The image allows one attempt per stage and one concurrent paid call by default.
-These limits do not cap daily spend. Keep the embedding model matched to the
-bundled index. For another reasoning model set `CWE_MCP_REASONING_MODEL` and
+These limits do not cap daily spend. For another reasoning model set `CWE_MCP_REASONING_MODEL` and
 all three `CWE_MCP_REASONING_` settings `PRICING_DATE` (YYYY-MM-DD),
 `INPUT_USD_PER_MILLION` and `OUTPUT_USD_PER_MILLION`. Set `MAX_USD` under the
 same prefix to cover both [token limits](#classify-a-report) at those prices.
@@ -218,11 +260,12 @@ Missing custom pricing or insufficient budgets prevent startup.
 
 For a local stdio client, use the following command without a TTY or published
 port. Disable Docker logging so it does not retain protocol output. The attached
-client can still record messages.
+client can still record messages. Reuse the volume from `docker run` above or
+prebuild it with `docker run --rm --read-only -v cwe-index:/index -e OPENAI_API_KEY "$CWE_MCP_IMAGE" index build --version 5.1 --mode hybrid --live` (charges apply).
 
 ```sh
 docker run --rm -i --read-only --log-driver=none --no-healthcheck \
-  -e OPENAI_API_KEY -e CWE_MCP_TRANSPORT=stdio "$CWE_MCP_IMAGE"
+  -v cwe-index:/index:ro -e OPENAI_API_KEY -e CWE_MCP_TRANSPORT=stdio "$CWE_MCP_IMAGE"
 ```
 
 Other CLI commands remain available, for example `docker run --rm "$CWE_MCP_IMAGE" catalog get 532`.
@@ -235,8 +278,8 @@ require the catalog, a [hybrid index](DEVELOPING.md#preview-a-hybrid-index),
 `OPENAI_API_KEY`, [embedding settings](DEVELOPING.md#preview-a-hybrid-index) and
 [reasoning settings](#classify-a-report). Set dated prices and budgets that
 cover one 4,096-byte embedding query and one reasoning request at the configured
-input and output token limits. Startup verifies both indexes against the catalog
-without contacting OpenAI. The offline catalog CLI needs no API key.
+input and output token limits. Startup verifies an existing index offline.
+The offline catalog CLI needs no API key.
 
 Configure a local MCP client to launch the installed
 `cwe-mcp` executable with the argument `serve`. Use the absolute path to

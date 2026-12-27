@@ -9,9 +9,3 @@ services:
       CWE_MCP_EMBEDDING_REVISION:
       CWE_MCP_EMBEDDING_DIMENSIONS:
       CWE_MCP_EMBEDDING_MAX_INPUT_TOKENS:
-      CWE_MCP_INDEX_DIR: /index/5.1
-    volumes:
-      - omlx-index:/index:${CWE_MCP_INDEX_ACCESS:-ro}
-
-volumes:
-  omlx-index:

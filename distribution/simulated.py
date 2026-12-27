@@ -3,11 +3,9 @@
 import json
 import os
 import runpy
-from pathlib import Path
 from unittest.mock import patch
 
 import httpx2
-import numpy as np
 
 
 async def respond(
@@ -19,19 +17,25 @@ async def respond(
         assert not os.getenv("OPENAI_API_KEY")
         assert request.url.host == "host.docker.internal"
         assert request.headers["Authorization"] == "Bearer private-local-marker"
-    if local and request.url.path == "/v1/embeddings":
-        assert body["model"] == "Mac/embed" and 1 <= len(body["input"]) <= 32
+    else:
+        assert request.url.host == "api.openai.com"
+        assert (
+            request.headers["Authorization"] == f"Bearer {os.environ['OPENAI_API_KEY']}"
+        )
+    if request.url.path == "/v1/embeddings":
+        assert body["model"] == ("Mac/embed" if local else "text-embedding-3-small")
+        assert 1 <= len(body["input"]) <= 32
         rows = []
         for i, text in enumerate(body["input"]):
-            # Retrieve both candidates without relying on the image's OpenAI vectors.
-            hit = text.startswith(
+            # Match both candidates for the synthetic queries, unlike BM25.
+            hit = (not local and len(body["input"]) == 1) or text.startswith(
                 (
                     "Insertion of Sensitive Information into Log File\n",
                     "Logging of Excessive Data\n",
                     "Instruct:",
                 )
             )
-            vector = [float(hit), float(not hit)] + [0.0] * 1022
+            vector = [float(hit), float(not hit)] + [0.0] * (1022 if local else 1534)
             rows.append({"object": "embedding", "index": i, "embedding": vector})
         return httpx2.Response(
             200,
@@ -39,23 +43,6 @@ async def respond(
                 "object": "list",
                 "model": body["model"],
                 "data": rows,
-                "usage": {"prompt_tokens": 10, "total_tokens": 10},
-            },
-        )
-    if request.url.path == "/v1/embeddings":
-        assert body["model"] == "text-embedding-3-small"
-        # Deliberately disagree with the keyword query to expose both channels.
-        rows = json.loads(Path("data/indexes/5.1/manifest.json").read_bytes())["rows"]
-        vectors = np.fromfile("data/indexes/5.1/vectors.f32", dtype="<f4").reshape(
-            -1, 1536
-        )
-        vector = vectors[[number for number, _ in rows].index(532)].tolist()
-        return httpx2.Response(
-            200,
-            json={
-                "object": "list",
-                "model": body["model"],
-                "data": [{"object": "embedding", "index": 0, "embedding": vector}],
                 "usage": {"prompt_tokens": 10, "total_tokens": 10},
             },
         )

@@ -9,27 +9,39 @@ weaknesses. This self-hosted MCP server ranks the matches and explains each one.
 
 Choose **one** provider and save its example as `compose.yaml` in an empty
 directory. Set `CWE_MCP_BEARER_TOKEN` in your environment to a long, random
-token distinct from your provider key.
+token distinct from your provider key. These examples target `develop` with
+startup indexing. For v0.1.0, use the [previous setup](https://github.com/st3fan/cwe-mcp/tree/49b1a61caf9c39bf39ff2b383045abc9acc1cd87#docker-compose)
+with the `0.1.0` tag.
+
+Both examples opt in to sending the public CWE catalog to your provider on
+the first start. Keep the volume: subsequent starts [verify and reuse the index](ABOUT.md#catalog-index-cache)
+offline. The cache never stores your reports or queries.
 
 ### OpenAI
 
-Set `OPENAI_API_KEY` in your environment. The image includes the search index.
-Classification, semantic search and hybrid search can send data to OpenAI and
+Set `OPENAI_API_KEY` in your environment. The first build (47 requests, $0.01
+estimated budget), classification and semantic or hybrid searches can
 [incur charges](ABOUT.md#external-processing-and-cost).
 
 ```yaml
 services:
   cwe-mcp:
-    image: ghcr.io/st3fan/cwe-mcp:latest
+    image: ghcr.io/st3fan/cwe-mcp:develop
     ports:
       - "127.0.0.1:8000:8000"
     environment:
       - OPENAI_API_KEY
       - CWE_MCP_BEARER_TOKEN
+      - CWE_MCP_INDEX_ON_STARTUP=true
+    volumes:
+      - cwe-index:/index
     read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+
+volumes:
+  cwe-index:
 ```
 
 ```sh
@@ -48,7 +60,7 @@ For a gateway, add its prefix to both IDs, for example `MacStudio/`.
 ```yaml
 services:
   cwe-mcp:
-    image: ghcr.io/st3fan/cwe-mcp:latest
+    image: ghcr.io/st3fan/cwe-mcp:develop
     ports:
       - "127.0.0.1:8000:8000"
     environment:
@@ -59,35 +71,24 @@ services:
       - CWE_MCP_REASONING_MODEL=Qwen3.8-27B-oQ4e-mtp
       - CWE_MCP_EMBEDDING_MODEL=Qwen3-Embedding-0.6B-8bit
       - CWE_MCP_EMBEDDING_REVISION=qwen3-06b-8bit-r1
-      - CWE_MCP_INDEX_DIR=/index/5.1
+      - CWE_MCP_INDEX_ON_STARTUP=true
     volumes:
-      - omlx-index:/index:${CWE_MCP_INDEX_ACCESS:-ro}
+      - cwe-index:/index
     read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
 
 volumes:
-  omlx-index:
+  cwe-index:
 ```
 
-Preview the one-time index build without calling oMLX:
-
 ```sh
-docker compose run --rm cwe-mcp index build --version 5.1 --mode hybrid
-```
-
-The build sends the public CWE catalog to oMLX. Only the build needs write
-access. The server reuses the index read-only on subsequent starts.
-
-```sh
-CWE_MCP_INDEX_ACCESS=rw docker compose run --rm cwe-mcp \
-  index build --version 5.1 --mode hybrid --live
 docker compose up -d --wait
 ```
 
-If you change the embedding model, update the revision and
-[build a fresh index](ABOUT.md#run-with-omlx).
+If the embedding weights change, [update the revision](ABOUT.md#run-with-omlx)
+to build a fresh index on the next start.
 
 ### Connect your MCP client
 

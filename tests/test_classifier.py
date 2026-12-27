@@ -171,6 +171,32 @@ def local_index(
     return directory
 
 
+def test_cache_tracks_embedding_profile_only(
+    local_index: Path, provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CWE_MCP_INDEX_DIR")
+    cache = local_index.parent / "cache"
+    monkeypatch.setenv("CWE_MCP_INDEX_CACHE_DIR", str(cache))
+    provider.calls.clear()
+    runner = CliRunner()
+    command = ["index", "build", "--version", "5.1", "--mode", "hybrid"]
+    assert json.loads(runner.invoke(app, command).stdout)["batches"] == 1
+    assert not cache.exists()
+    assert runner.invoke(app, [*command, "--live"]).exit_code == 0
+    monkeypatch.setenv("CWE_MCP_REASONING_MODEL", "Mac/different")
+    assert json.loads(runner.invoke(app, command).stdout)["reused"]
+    for key, value in [
+        ("REVISION", "r2"),
+        ("MODEL", "Mac/other"),
+        ("DIMENSIONS", "1024"),
+    ]:
+        with monkeypatch.context() as patch:
+            patch.setenv("CWE_MCP_EMBEDDING_" + key, value)
+            assert json.loads(runner.invoke(app, command).stdout)["batches"] == 1
+    assert json.loads(runner.invoke(app, command).stdout)["reused"]
+    assert len(provider.calls) == 1
+
+
 def test_local_classifier(
     local_index: Path, provider: Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:

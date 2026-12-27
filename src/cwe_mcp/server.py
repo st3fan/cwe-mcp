@@ -14,6 +14,7 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 from mcp.server.stdio import stdio_server
 from pydantic import Field, TypeAdapter
+from pydantic import ValidationError as SettingsError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from . import embeddings
@@ -21,6 +22,7 @@ from .catalog import CatalogLookup, parse_identifier
 from .classification import ClassificationError, Report, Result
 from .classifier import Classifier
 from .index import SearchError
+from .reasoning import Reasoner, Settings
 from .search import MAX_QUERY_BYTES, Query, Results, search
 
 MAX_MESSAGE_BYTES = 64 * 1024
@@ -58,26 +60,30 @@ class ToolBoundary(Middleware):
             raise ToolError("Invalid arguments. Check the tool input schema.") from None
 
 
-def tools(classifier: Classifier) -> FastMCP:
-    collection = classifier.collection
-    catalog = collection.catalog
-    embedding = classifier.embedding
+def validate_startup(embedding: embeddings.Settings) -> Limits:
+    """Reject invalid serving settings before spending a catalog build budget."""
     embedding.require_live()
     reserve = embedding.cost(MAX_QUERY_BYTES)
     if embedding.provider == "openai" and (
         reserve is None or not embedding.max_usd or reserve > embedding.max_usd
     ):
         raise SearchError("Embedding budget must cover one 4096-byte query.")
-    if (
-        classifier.settings.max_usd is not None
-        and classifier.settings.reserve > classifier.settings.max_usd
-    ):
-        raise ClassificationError("limit_reached")
+    try:
+        Reasoner(Settings.model_validate({}))
+    except SettingsError:
+        raise ClassificationError("configuration_error") from None
+    return Limits()
+
+
+def tools(classifier: Classifier, limits: Limits) -> FastMCP:
+    collection = classifier.collection
+    catalog = collection.catalog
+    embedding = classifier.embedding
     destination = embedding.destination
     processing = "paid embedding" if embedding.provider == "openai" else "embedding"
     server = FastMCP(
         "cwe-mcp",
-        middleware=[ToolBoundary(Limits().tool_concurrency)],
+        middleware=[ToolBoundary(limits.tool_concurrency)],
         strict_input_validation=True,
         mask_error_details=True,
     )

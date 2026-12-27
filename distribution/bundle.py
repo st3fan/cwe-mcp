@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from cwe_mcp.catalog_store import RELEASE, CatalogError
-from cwe_mcp.index import Collection, Corpus, SearchError
+from cwe_mcp.index import Corpus, SearchError, publish
 
 CATALOG = Path(RELEASE.version)
 INDEX = Path("indexes") / RELEASE.version
@@ -17,22 +17,20 @@ FILES = (
     CATALOG / "entries.jsonl",
     CATALOG / "manifest.json",
     CATALOG / "references.jsonl",
-    INDEX / "bm25.json",
-    INDEX / "manifest.json",
-    INDEX / "vectors.f32",
 )
+# The immutable first release has three trailing index files. Never extract them.
+REVISION_ONE = "d654d73a08e223103408a67f8a6403586a51da4d8b87af243642ac07a5aac6b6"
 MAX_BYTES = 32 * 1024 * 1024
 
 
-def pack(catalog: Path, index: Path) -> bytes:
-    Collection.read(Corpus.read(catalog), index, require_vectors=True)
+def pack(catalog: Path) -> bytes:
     buffer = io.BytesIO()
     # Store plain USTAR so neither local metadata nor compressor versions affect the pin.
     with tarfile.open(
         fileobj=buffer, mode="w:", format=tarfile.USTAR_FORMAT
     ) as archive:
         for path in FILES:
-            source = (catalog if path.parent == CATALOG else index) / path.name
+            source = catalog / path.name
             if source.is_symlink() or not source.is_file():
                 raise ValueError("Expected a regular data file")
             info = tarfile.TarInfo(path.as_posix())
@@ -56,7 +54,6 @@ def install(data: bytes, expected: str, destination: Path) -> None:
     with TemporaryDirectory(dir=destination.parent) as tmp:
         stage = Path(tmp)
         (stage / CATALOG).mkdir()
-        (stage / INDEX).mkdir(parents=True)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
             # Only write to known paths. Never apply archive ownership or follow links.
             for path in FILES:
@@ -74,11 +71,11 @@ def install(data: bytes, expected: str, destination: Path) -> None:
                 with stream:
                     (stage / path).write_bytes(stream.read())
                 (stage / path).chmod(0o444)
-            if archive.next() is not None:
+            if expected != REVISION_ONE and archive.next() is not None:
                 raise ValueError("Unexpected data bundle member")
-        Collection.read(
-            Corpus.read(stage / CATALOG), stage / INDEX, require_vectors=True
-        )
+        publish(Corpus.read(stage / CATALOG), stage / INDEX)
+        for file in (stage / INDEX).iterdir():
+            file.chmod(0o444)
         for directory in (stage / CATALOG, stage / INDEX, stage / INDEX.parent, stage):
             directory.chmod(0o755)
         stage.rename(destination)
@@ -89,7 +86,6 @@ if __name__ == "__main__":
     commands = parser.add_subparsers(dest="command", required=True)
     create = commands.add_parser("pack")
     create.add_argument("catalog", type=Path)
-    create.add_argument("index", type=Path)
     create.add_argument("archive", type=Path)
     unpack = commands.add_parser("install")
     unpack.add_argument("archive", type=Path)
@@ -97,7 +93,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         if args.command == "pack":
-            payload = pack(args.catalog, args.index)
+            payload = pack(args.catalog)
             with args.archive.open("xb") as output:
                 output.write(payload)
             print(hashlib.sha256(payload).hexdigest())

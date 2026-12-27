@@ -26,10 +26,12 @@ RATES = {
     "CWE_MCP_REASONING_OUTPUT_USD_PER_MILLION": "2",
 }
 PROXY = {"CWE_MCP_HTTP_ALLOWED_HOSTS": '["cwe.example.org","127.0.0.1:8000"]'}
+PROJECT = f"cwe-check-{os.getpid()}"
+CACHE = f"{PROJECT}_cwe-index:/index:ro"
 COMPOSE = [
     "compose",
     "-p",
-    f"cwe-check-{os.getpid()}",
+    PROJECT,
     "--env-file",
     "/dev/null",
     "-f",
@@ -83,26 +85,11 @@ def composed(env: dict[str, str], *, simulated: bool = False) -> Iterator[str]:
     command = COMPOSE + (
         ["-f", "distribution/compose.simulated.yaml"] if simulated else []
     )
-    local = "OMLX_API_KEY" in env
-    if local:
+    if "OMLX_API_KEY" in env:
         command += ["-f", "compose.omlx.yaml"]
+    if not simulated:
+        env = env | {"CWE_MCP_INDEX_ACCESS": "ro"}
     try:
-        if local:
-            docker(
-                *command,
-                "run",
-                "--rm",
-                "-T",
-                "cwe-mcp",
-                "index",
-                "build",
-                "--version",
-                "5.1",
-                "--mode",
-                "hybrid",
-                "--live",
-                env=env | {"CWE_MCP_INDEX_ACCESS": "rw"},
-            )
         docker(
             *command,
             "up",
@@ -127,7 +114,7 @@ def composed(env: dict[str, str], *, simulated: bool = False) -> Iterator[str]:
         try:
             docker(*command, "logs", env=env)
         finally:
-            docker(*command, "down", "--volumes", env=env)
+            docker(*command, "down", env=env)
 
 
 @contextmanager
@@ -145,6 +132,8 @@ def running(
         "-p",
         "127.0.0.1:8000:8000",
         "--add-host=api.openai.com:127.0.0.1",
+        "-v",
+        CACHE,
         "--health-interval=1s",
         "--health-start-period=1s",
         "--health-retries=10",
@@ -223,8 +212,8 @@ async def check_web(destination: str = "OpenAI") -> None:
         assert limited.status_code == 429 and int(limited.headers["Retry-After"]) > 600
 
 
-async def check_stdio() -> None:
-    env = {"OPENAI_API_KEY": KEY, "CWE_MCP_TRANSPORT": "stdio"}
+async def check_stdio(env: dict[str, str]) -> None:
+    env = env | {"CWE_MCP_TRANSPORT": "stdio", "CWE_MCP_INDEX_ON_STARTUP": "true"}
     params = StdioServerParameters(
         command="docker",
         args=[
@@ -235,6 +224,8 @@ async def check_stdio() -> None:
             "--read-only",
             "--log-driver=none",
             "--no-healthcheck",
+            "-v",
+            CACHE,
             *forward(env),
             IMAGE,
         ],
@@ -326,7 +317,14 @@ def check_launch() -> None:
             assert message in output, output
     finally:
         docker(*COMPOSE, "down")
-    for launch in (running, composed):
+    for launch in (composed, running):
+        with launch(
+            SECRETS | {"CWE_MCP_WEB_ENABLED": "true", "CWE_MCP_WEB_MAX_PER_DAY": "1"},
+            simulated=True,
+        ):
+            asyncio.run(check_web())
+            # Exhausting anonymous quota must not disable paid MCP tools.
+            asyncio.run(check_tools(simulated=True))
         with launch(SECRETS) as container:
             assert docker("exec", container, "id", "-u") != "0"
             docker(
@@ -334,7 +332,8 @@ def check_launch() -> None:
                 container,
                 "sh",
                 "-ec",
-                "test -r LICENSE && test -r NOTICES.txt && test ! -w data/5.1/entries.jsonl",
+                "test -r LICENSE && test -r NOTICES.txt && test ! -w data/5.1/entries.jsonl "
+                "&& test ! -e data/indexes/5.1/vectors.f32 && test ! -w /index",
             )
             asyncio.run(check_tools())
         with launch(
@@ -345,51 +344,82 @@ def check_launch() -> None:
             | {"CWE_MCP_REASONING_PRICING_DATE": "2026-12-26"}
         ):
             asyncio.run(check_http())
-        with launch(
-            SECRETS | {"CWE_MCP_WEB_ENABLED": "true", "CWE_MCP_WEB_MAX_PER_DAY": "1"},
-            simulated=True,
-        ):
-            asyncio.run(check_web())
-            # Exhausting anonymous quota must not disable paid MCP tools.
-            asyncio.run(check_tools(simulated=True))
 
 
-if __name__ == "__main__":
+def check_image() -> None:
     assert docker("run", "--rm", "--network=none", IMAGE, "--version").startswith(
         "cwe-mcp "
     )
-    rejected(
-        SECRETS,
-        "collection",
-        "-v",
-        "/dev/null:/opt/cwe-mcp/data/indexes/5.1/vectors.f32:ro",
+    keyword = docker(
+        "run",
+        "--rm",
+        "--network=none",
+        "--read-only",
+        "--entrypoint=sh",
+        IMAGE,
+        "-ec",
+        "echo 'zip slip archive traversal' | python entrypoint.py catalog search --limit 1",
     )
+    assert json.loads(keyword)["hits"][0]["id"] == 23
+    rejected(SECRETS, "CWE_MCP_INDEX_ON_STARTUP")
+    rejected(SECRETS | {"CWE_MCP_INDEX_ON_STARTUP": "true"}, "writable cache")
+    check_launch()
     with running(
         SECRETS | {"CWE_MCP_HTTP_ALLOWED_HOSTS": '["cwe.example.org"]'}, healthy=False
     ):
         pass
-    asyncio.run(check_stdio())
-    check_launch()
-    with composed(
-        SECRETS
-        | {
-            "OMLX_API_KEY": "private-local-marker",
-            "OMLX_BASE_URL": "http://host.docker.internal:8001/v1",
-            "CWE_MCP_EMBEDDING_MODEL": "Mac/embed",
-            "CWE_MCP_EMBEDDING_REVISION": "test-r1",
-            "CWE_MCP_REASONING_MODEL": "Mac/chat",
-            "CWE_MCP_WEB_ENABLED": "true",
-            "CWE_MCP_WEB_MAX_PER_DAY": "1",
-        },
-        simulated=True,
-    ) as container:
+    asyncio.run(check_stdio({"OPENAI_API_KEY": KEY}))
+    local = {
+        "CWE_MCP_PROVIDER": "omlx",
+        "OMLX_API_KEY": "private-local-marker",
+        "OMLX_BASE_URL": "http://host.docker.internal:8001/v1",
+        "CWE_MCP_EMBEDDING_MODEL": "Mac/embed",
+        "CWE_MCP_EMBEDDING_REVISION": "test-r1",
+        "CWE_MCP_REASONING_MODEL": "Mac/chat",
+        "CWE_MCP_WEB_ENABLED": "true",
+        "CWE_MCP_WEB_MAX_PER_DAY": "1",
+    }
+    with composed(SECRETS | local, simulated=True) as container:
         docker(
             "exec",
             container,
             "sh",
             "-ec",
-            "test ! -w /index && test -r /index/5.1/vectors.f32",
+            'test "$(find /index -name vectors.f32 | wc -l)" = 2',
         )
+        # Prebuild the fixed directory used by 0.1.0 deployments.
+        manual = docker(
+            "exec",
+            "-e",
+            "CWE_MCP_INDEX_DIR=/index/5.1",
+            container,
+            "python",
+            "/simulated.py",
+            "index",
+            "build",
+            "--version",
+            "5.1",
+            "--mode",
+            "hybrid",
+            "--live",
+        )
+        assert json.loads(manual)["requests"] == 48
         asyncio.run(check_web("oMLX"))
         asyncio.run(check_tools(simulated=True))
         asyncio.run(check_tools(simulated=True, stdio_container=container))
+    asyncio.run(check_stdio(local))
+    legacy = local | {"CWE_MCP_INDEX_DIR": "/index/5.1"}
+    asyncio.run(check_stdio(legacy))
+    rejected(
+        legacy | {"CWE_MCP_BEARER_TOKEN": TOKEN, "CWE_MCP_EMBEDDING_REVISION": "other"},
+        "collection",
+        "-v",
+        CACHE,
+    )
+
+
+if __name__ == "__main__":
+    try:
+        check_image()
+    finally:
+        docker(*COMPOSE, "down", "--volumes")

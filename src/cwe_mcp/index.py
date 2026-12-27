@@ -123,6 +123,13 @@ class Manifest(BaseModel):
     embedding: EmbeddingSpec | None = None
 
     @classmethod
+    def cache_key(cls, corpus: Corpus, profile: EmbeddingProfile) -> str:
+        # Everything verified on read except the outputs of the build itself.
+        identity = cls.create(corpus, {}, None, profile)
+        identity.embedding = EmbeddingSpec.create(profile, ())
+        return digest(identity.model_dump_json().encode())
+
+    @classmethod
     def create(
         cls,
         corpus: Corpus,

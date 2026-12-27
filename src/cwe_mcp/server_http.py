@@ -60,9 +60,9 @@ class HTTPSettings(BaseSettings):
         return self
 
 
-def run_http(server: FastMCP, classifier: Classifier) -> None:
-    settings = HTTPSettings.model_validate({})
-    web = WebSettings()
+def run_http(
+    server: FastMCP, classifier: Classifier, settings: HTTPSettings, web: WebSettings
+) -> None:
     page = WebPage(classifier, web) if web.enabled else None
     token = settings.bearer_token.get_secret_value().encode()
     hosts = {host.lower() for host in settings.http_allowed_hosts}
