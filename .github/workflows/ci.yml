@@ -2,12 +2,17 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore: &documentation
+      - '**.md'
+      - '**.markdown'
+      - docs/header.webp
   push:
     branches: [main]
+    paths-ignore: *documentation
   release:
     types: [published]
 
-# Keep every main push in the queue, with separate lanes for releases and PRs.
+# Keep qualifying main pushes in the queue, with separate lanes for releases and PRs.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_id || 'publish' }}
   queue: max
