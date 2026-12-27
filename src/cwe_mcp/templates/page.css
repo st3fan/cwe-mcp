@@ -28,7 +28,7 @@ svg {
   width: 19px; height: 19px; flex: none; stroke: currentColor; fill: none;
   stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7;
 }
-button, a, .brand, .catalog, #notice { display: inline-flex; align-items: center; gap: 8px; }
+button, a, .brand, #notice { display: inline-flex; align-items: center; gap: 8px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .wrap { margin: auto; width: min(920px, calc(100% - 80px)); }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 15px; }
@@ -36,8 +36,9 @@ header { color: var(--cream); background: var(--navy); }
 .top { height: 70px; border-bottom: 1px solid #314157; }
 .brand { font: 700 22px var(--mono); letter-spacing: -1px; gap: 11px; }
 .brand svg { width: 33px; height: 33px; color: var(--orange); }
-.catalog { font: 13px var(--mono); color: #d2dfeb; }
-.catalog svg { width: 17px; }
+.catalog { font: 13px var(--mono); color: #d2dfeb; min-height: 24px; }
+.catalog:focus-visible { outline-color: var(--orange); }
+.catalog svg { width: 17px; height: 17px; }
 .lead { padding: 30px 0 60px; display: grid; grid-template-columns: 1fr 49%; align-items: center; gap: 12px; }
 .lead img {
   width: 100%; height: auto; display: block; mix-blend-mode: lighten;
