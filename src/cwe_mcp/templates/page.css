@@ -57,8 +57,9 @@ main.wrap { position: relative; margin-top: -30px; padding-bottom: 36px; }
 .head label, .head strong { font-size: 17px; font-weight: 650; letter-spacing: -.02em; }
 .field { margin: 10px 0 20px; border: 1px solid var(--line); border-radius: 9px; padding: 16px 18px 9px; }
 .field:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+#description:focus { outline: none; }
 textarea {
-  display: block; width: 100%; background: none; outline: none; padding: 0;
+  display: block; width: 100%; background: none; padding: 0;
   border: 0; min-height: 110px; line-height: 1.6; resize: vertical;
 }
 textarea::placeholder { color: var(--muted); }
