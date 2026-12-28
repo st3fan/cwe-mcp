@@ -4,7 +4,8 @@ import asyncio
 import fcntl
 import os
 import re
-from collections.abc import AsyncIterator
+import sys
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import date
@@ -12,6 +13,7 @@ from decimal import Decimal
 from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from typing import BinaryIO
 
 import httpx2
@@ -277,13 +279,17 @@ async def session(settings: Settings) -> AsyncIterator[Session]:
 
 
 _RETRY = (
-    "Check the first failure in the logs, then retry explicitly with "
-    "index build --version 5.1 --mode hybrid --live (charges may apply)."
+    "Check the build logs. To retry with the same writable volume (charges may apply):\n"
+    "docker compose run --rm cwe-mcp index build --version 5.1 --mode hybrid --live"
 )
 _FAILURE = re.compile(
     rb"HTTP [1-5][0-9]{2}|timeout|connection failure|invalid or incompatible response|"
     rb"incompatible embedding dimensions|embedding model changed during build|"
-    rb"configured limit reached|index verification or storage failure"
+    rb"configured limit reached|index verification or storage failure|unexpected provider failure"
+)
+_STAGE = re.compile(
+    rb"preparation|verification|publication|"
+    rb"embedding (?:batch [1-9][0-9]{0,4}|batches [1-9][0-9]{0,4}-[1-9][0-9]{0,4})/[1-9][0-9]{0,4}"
 )
 
 
@@ -292,11 +298,21 @@ def _reject_previous(lock: BinaryIO) -> None:
     marker = lock.read(128)
     if not marker:
         return
-    reason = marker.removeprefix(b"pending\n")
-    if marker.startswith(b"pending\n") and _FAILURE.fullmatch(reason):
-        raise SearchError(f"Previous index build failed: {reason.decode()}. {_RETRY}")
+    detail = "Previous build record is invalid or incomplete."
+    if marker.startswith(b"pending\n"):
+        data = marker.removeprefix(b"pending\n")
+        stage, separator, reason = data.partition(b"\n")
+        if not data:
+            detail = "Previous index build saved no progress or failure details."
+        elif _FAILURE.fullmatch(data):  # Before stage checkpoints.
+            detail = f"Previous index build failed: {data.decode()}."
+        elif _STAGE.fullmatch(stage):
+            if not separator:
+                detail = f"Previous index build stopped without a result. Last stage: {stage.decode()}."
+            elif _FAILURE.fullmatch(reason):
+                detail = f"Previous index build failed: {reason.decode()} during {stage.decode()}."
     raise SearchError(
-        f"Previous index build interrupted or failed (cause unknown). {_RETRY}"
+        f"No build attempted this start: automatic retry blocked. {detail} {_RETRY}"
     )
 
 
@@ -391,18 +407,48 @@ async def build(
             if startup:
                 _reject_previous(lock)
             with TemporaryDirectory(dir=directory.parent) as temporary:
-                # Overwrite before truncating: even a killed explicit retry must
-                # never leave an empty marker while the index is missing.
-                if lock.write(b"pending\n") != len(b"pending\n"):
-                    raise OSError
-                lock.truncate()
+                started = monotonic()
+                print(
+                    f"INFO Building CWE {corpus.catalog.version} hybrid index: "
+                    f"{len(texts)} documents, {len(batches)} batches",
+                    file=sys.stderr,
+                )
+                progress = "preparation"
+
+                def checkpoint(label: str) -> None:
+                    nonlocal progress
+                    # Never truncate the live guard before writing its replacement.
+                    data = b"pending\n" + label.encode("ascii")
+                    try:
+                        lock.seek(0)
+                        if lock.write(data) != len(data):
+                            raise OSError
+                        lock.truncate()
+                        os.fsync(lock.fileno())
+                    except OSError:
+                        # Don't append a new failure to the previous checkpoint.
+                        progress = ""
+                        print(
+                            f"ERROR Cannot save index progress before {label}",
+                            file=sys.stderr,
+                        )
+                        raise
+                    progress = label
+                    print(f"INFO Starting {label}", file=sys.stderr)
+
                 stage = Path(temporary) / "index"
                 try:
+                    checkpoint("preparation")
                     result = await _generate(
-                        corpus, stage, settings, batches, reference
+                        corpus, stage, settings, batches, reference, checkpoint
                     )
+                    checkpoint("publication")
                     stage.rename(directory)
                 except (SearchError, OSError) as exc:
+                    if not progress:
+                        raise SearchError(
+                            "Check the writable cache volume before retrying."
+                        ) from None
                     if isinstance(exc, ProviderError):
                         reason = exc.reason
                     elif isinstance(exc, EmbeddingLimit):
@@ -413,15 +459,26 @@ async def build(
                         )
                     else:
                         reason = "index verification or storage failure"
-                    # A failed diagnostic write must leave the pending guard intact.
+                    # Append only a known category. A failed diagnostic write must
+                    # never clear the guard or hide the original error.
                     if not _FAILURE.fullmatch(reason.encode()):
-                        reason = "unknown cause"
-                    with suppress(OSError):
-                        lock.write(reason.encode())
+                        reason = "unexpected provider failure"
+                    try:
+                        data = b"\n" + reason.encode()
+                        lock.seek(0, 2)
+                        if lock.write(data) != len(data):
+                            raise OSError
+                        os.fsync(lock.fileno())
+                    except OSError:
+                        print(
+                            "WARNING Cannot save index failure details", file=sys.stderr
+                        )
                     raise SearchError(
-                        f"Index build failed: {reason}. {_RETRY}"
+                        f"Index build failed: {reason} during {progress}. {_RETRY}"
                     ) from None
                 lock.truncate(0)
+                elapsed = round((monotonic() - started) * 1000)
+                print(f"INFO Index build completed ({elapsed} ms)", file=sys.stderr)
                 return report | result
     except TimeoutError:
         raise SearchError("Timed out waiting for another index build.") from None
@@ -437,11 +494,20 @@ async def _generate(
     settings: Settings,
     batches: list[tuple[str, ...]],
     reference: NDArray[np.float32] | None,
+    checkpoint: Callable[[str], None],
 ) -> dict[str, object]:
     local = settings.provider == "omlx"
     matrices: list[NDArray[np.float32]] = []
     async with session(settings) as provider:
         for group in batched(batches, settings.concurrency):
+            first = len(matrices) + 1
+            span = (
+                f"batch {first}"
+                if len(group) == 1
+                else f"batches {first}-{first + len(group) - 1}"
+            )
+            checkpoint(f"embedding {span}/{len(batches)}")
+            started = monotonic()
             try:
                 async with asyncio.TaskGroup() as tasks:
                     pending = [
@@ -455,6 +521,12 @@ async def _generate(
             if reference is not None and reference @ matrices[0][0] < 0.999:
                 raise ProviderError("embedding model changed during build")
             reference = None
+            elapsed = round((monotonic() - started) * 1000)
+            print(
+                f"INFO Embedding {span}/{len(batches)} completed ({elapsed} ms)",
+                file=sys.stderr,
+            )
+    checkpoint("verification")
     if local:
         for i in range(1, len(matrices)):
             if matrices[i][0] @ matrices[0][0] < 0.999:

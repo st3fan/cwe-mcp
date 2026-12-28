@@ -153,6 +153,9 @@ def test_hybrid_preview_build_reuse(
     result = runner.invoke(app, [*HYBRID, "--live"])
     assert result.exit_code == 0, (result.output, result.exception)
     assert json.loads(result.stdout)["estimated_usd"] == "0.000001"
+    assert "Embedding batch 1/1 completed" in result.stderr
+    assert result.stderr.index("verification") < result.stderr.index("publication")
+    assert "Index build completed" in result.stderr
     assert embeddings[0][0].startswith("First\nXYZ\nA specific")
     assert (
         "Test report" not in embeddings[0][0]
@@ -169,7 +172,15 @@ def test_hybrid_preview_build_reuse(
 def test_concurrent_startup_and_interrupted_build(
     release: Path, embeddings: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    corpus = Corpus.read(release)
+    template = Corpus.read(release).catalog
+    entries = {
+        i: template.entries[1].model_copy(update={"id": i}) for i in range(1, 34)
+    }
+    corpus = Corpus(
+        template.model_copy(update={"entries": entries}),
+        "test",
+        dict.fromkeys(entries, "private text"),
+    )
     target = release.parent / "cache" / "index"
     started = asyncio.Event()
     respond = httpx2.AsyncHTTPTransport.handle_async_request
@@ -178,8 +189,9 @@ def test_concurrent_startup_and_interrupted_build(
         transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
     ) -> httpx2.Response:
         response = await respond(transport, request)
-        started.set()
-        await asyncio.Event().wait()
+        if len(embeddings) == 2:
+            started.set()
+            await asyncio.Event().wait()
         return response
 
     async def exercise() -> None:
@@ -191,19 +203,29 @@ def test_concurrent_startup_and_interrupted_build(
             with pytest.raises(asyncio.CancelledError):
                 await first
         assert not target.exists()
-        with pytest.raises(SearchError, match="cause unknown.*retry explicitly"):
+        with pytest.raises(SearchError, match="embedding batch 2/2") as interrupted:
             await build(corpus, target, live=True, startup=True)
-        (target.parent / ".index.lock").write_bytes(b"pending\nHTTP 404\nprivate")
-        with pytest.raises(SearchError, match="cause unknown") as blocked:
-            await build(corpus, target, live=True, startup=True)
-        assert "private" not in str(blocked.value) and "404" not in str(blocked.value)
-        assert len(embeddings) == 1
+        assert "docker compose run --rm cwe-mcp index build" in str(interrupted.value)
+        marker = target.parent / ".index.lock"
+        assert b"private" not in marker.read_bytes()
+        for data, expected in [
+            (b"pending\n", "no progress or failure details"),
+            (b"pending\nHTTP 503", "Previous index build failed: HTTP 503"),
+            (b"pending\nHTTP 404\nprivate", "invalid"),
+        ]:
+            marker.write_bytes(data)
+            with pytest.raises(SearchError, match=expected) as blocked:
+                await build(corpus, target, live=True, startup=True)
+            assert "private" not in str(blocked.value) and "404" not in str(
+                blocked.value
+            )
+        assert len(embeddings) == 2
         owner, waiter = await asyncio.gather(
             build(corpus, target, live=True),
             build(corpus, target, live=True, startup=True),
         )
-        assert owner["requests"] == 1 and waiter["reused"] and waiter["batches"] == 0
-        assert len(embeddings) == 2
+        assert owner["requests"] == 2 and waiter["reused"] and waiter["batches"] == 0
+        assert len(embeddings) == 4
         Collection.read(corpus, target, require_vectors=True)
 
     asyncio.run(exercise())

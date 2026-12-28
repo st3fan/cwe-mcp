@@ -184,13 +184,19 @@ build. Without opt-in a missing index stops startup.
 
 ### Recover a failed build
 
-`Embedding check` and `Reasoning check` describe the current start. `Previous
-index build failed` describes an earlier attempt for this index, even if both
-checks now pass. Look for the first `Index build failed` in `docker compose
-logs cwe-mcp` or your log archive. The cache retains only a failure category
-such as `HTTP 503`, never provider messages. Older images and abrupt stops
-can leave the cause unknown. That alone does not tell you whether the provider
-received a request.
+`Embedding check` and `Reasoning check` describe the current start. If you see
+`No build attempted`, a previous attempt blocked automatic indexing. Passing
+both checks does not clear that block. Check `docker compose logs cwe-mcp`
+for the original failure, or the terminal output for a manual build.
+
+Both startup and manual builds log the document and batch counts, batch times,
+verification and publication to stderr. The volume records the last stage
+before it starts and a safe failure category when available. For example,
+`HTTP 503 during embedding batch 3/48` identifies a failed request. If a
+process stops without recording a result, `Last stage: embedding batch 3/48`
+only tells you where it stopped. Check the container exit status and host logs
+for the reason. Concurrent requests share a batch range. Older records may
+have no progress details. No provider messages or input text are stored.
 
 After fixing the cause, use the **same Compose project, files, image, provider
 settings and writable volume**. Do not delete the volume. The explicit build
