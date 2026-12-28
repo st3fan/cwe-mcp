@@ -107,10 +107,17 @@ existing deployment, pass the variable to the container and recreate it.
 No index rebuild is required. Provider charges and cold model load times
 apply. An automatic container restart can repeat those charges.
 
-After verifying the index, `serve` checks a fixed embedding query against
-the configured dimensions and, on oMLX, a public reference row. It also
-sends a synthetic report with no candidates to the Responses API and checks
-the structured reply. The checks test compatibility, not classification
+After validating the settings and catalog, `serve` tests both models **before
+building a missing index**, even when a previous attempt blocks the build.
+Failed checks stop startup without starting a build or changing its history.
+Successful checks do not automatically retry a blocked build. A restart loop
+can therefore keep sending model checks while the index still needs attention.
+
+`serve` checks a fixed embedding query against the configured dimensions.
+On oMLX it compares a public reference row with the cached index or the first
+batch of a new build. The reasoning check sends a synthetic report with no
+candidates to the Responses API and validates the structured reply.
+The checks test compatibility, not classification
 accuracy. They use the normal request and cost limits, without retries,
 and share `CWE_MCP_REASONING_MAX_SECONDS` (default 60 seconds).
 
@@ -170,9 +177,28 @@ docker compose up -d --wait
 ```
 
 In the standalone examples disable both flags and add `:ro` to the mount after the
-build. Without opt-in a missing index stops startup. A failed or interrupted
-provider call may still cost money. Fix the cause and rerun the explicit build
-above to authorize another attempt. Startup will not retry it automatically.
+build. Without opt-in a missing index stops startup.
+
+### Recover a failed build
+
+`Embedding check` and `Reasoning check` describe the current start. `Previous
+index build failed` describes an earlier attempt for this index, even if both
+checks now pass. Look for the first `Index build failed` in `docker compose
+logs cwe-mcp` or your log archive. The cache retains only a failure category
+such as `HTTP 503`, never provider messages. Older images and abrupt stops
+can leave the cause unknown. That alone does not tell you whether the provider
+received a request.
+
+After fixing the cause, use the **same Compose project, files, image, provider
+settings and writable volume**. Do not delete the volume. The explicit build
+below authorizes another attempt and can incur charges. A failed or interrupted
+provider call may also cost money. Startup never retries a blocked build.
+
+```sh
+docker compose run --rm cwe-mcp index build --version 5.1 --mode hybrid --live &&
+  docker compose up -d --wait
+```
+
 For a corrupt or incompatible index restore a trusted backup or choose a fresh
 volume. No health check, query or report triggers a build or enters the cache.
 

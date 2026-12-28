@@ -191,8 +191,12 @@ def test_concurrent_startup_and_interrupted_build(
             with pytest.raises(asyncio.CancelledError):
                 await first
         assert not target.exists()
-        with pytest.raises(SearchError, match="retry explicitly"):
+        with pytest.raises(SearchError, match="cause unknown.*retry explicitly"):
             await build(corpus, target, live=True, startup=True)
+        (target.parent / ".index.lock").write_bytes(b"pending\nHTTP 404\nprivate")
+        with pytest.raises(SearchError, match="cause unknown") as blocked:
+            await build(corpus, target, live=True, startup=True)
+        assert "private" not in str(blocked.value) and "404" not in str(blocked.value)
         assert len(embeddings) == 1
         owner, waiter = await asyncio.gather(
             build(corpus, target, live=True),

@@ -18,12 +18,15 @@ async def respond(
 ) -> httpx2.Response:
     assert request.url.path in ("/v1/embeddings", "/v1/responses")
     reasoning = request.url.path == "/v1/responses"
-    text = json.loads(request.content)["input"][0]
+    inputs = json.loads(request.content)["input"]
+    text = inputs[0]
     if reasoning:
         text = json.loads(text["content"])["description"]
     with (root / "calls").open("a") as calls:
         calls.write("reasoning\n" if reasoning else "embedding\n")
     failure = os.getenv("TEST_REASONING" if reasoning else "TEST_EMBEDDING")
+    if not reasoning and len(inputs) > 1:
+        failure = os.getenv("TEST_BUILD")
     if failure == "timeout":
         await asyncio.Event().wait()
     if failure == "connection":
@@ -98,10 +101,11 @@ async def respond(
             "data": [
                 {
                     "object": "embedding",
-                    "index": 0,
+                    "index": i,
                     "embedding": [0.0, 1.0]
                     + [0.0] * (1 if failure == "short" else 1534),
                 }
+                for i in range(len(inputs))
             ],
             "usage": {"prompt_tokens": 1, "total_tokens": 1},
         },
