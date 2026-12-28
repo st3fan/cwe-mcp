@@ -5,7 +5,9 @@ import json
 import os
 from typing import TYPE_CHECKING
 
+import numpy as np
 import typer
+from numpy.typing import NDArray
 from openai import APIConnectionError, APIStatusError, APITimeoutError
 from pydantic_ai.exceptions import (
     ModelConnectionError,
@@ -15,8 +17,7 @@ from pydantic_ai.exceptions import (
 
 from . import embeddings, reasoning
 from .classification import ClassificationError
-from .classifier import Classifier
-from .index import SearchError
+from .index import QUERY_PREFIX, Collection, Corpus, SearchError
 
 if TYPE_CHECKING:
     from .server import Limits
@@ -90,8 +91,8 @@ def _failure(exc: ClassificationError | SearchError | TimeoutError) -> str:
         return "timeout"
     if isinstance(cause, (APIConnectionError, ModelConnectionError)):
         return "connection failure"
-    if isinstance(exc, embeddings.DimensionMismatch):
-        return "incompatible embedding dimensions"
+    if isinstance(exc, embeddings.ProviderError):
+        return exc.reason
     if isinstance(exc, embeddings.EmbeddingLimit) or (
         isinstance(exc, ClassificationError) and exc.code == "limit_reached"
     ):
@@ -99,28 +100,42 @@ def _failure(exc: ClassificationError | SearchError | TimeoutError) -> str:
     return "invalid or incompatible response"
 
 
-async def check_models(classifier: Classifier) -> bool:
+async def check_models(
+    embedding: embeddings.Settings,
+    reason: reasoning.Settings,
+    source: Corpus | Collection,
+) -> tuple[bool, NDArray[np.float32] | None]:
     # Use independent requests: an unavailable embedding service must not mask
     # a broken Responses route. Never use operator-configured retries here.
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + classifier.settings.max_seconds
+    deadline = loop.time() + reason.max_seconds
     passed = True
+    reference = None
     for role in ("Embedding", "Reasoning"):
         start = loop.time()
         if start >= deadline:
             typer.echo(
                 f"ERROR {role} check skipped: startup deadline reached", err=True
             )
-            return False
+            return False, None
         typer.echo(f"INFO Checking {role.lower()} model", err=True)
         try:
             async with asyncio.timeout_at(deadline):
                 if role == "Embedding":
-                    profile = classifier.embedding.model_copy(update={"retries": 0})
+                    profile = embedding.model_copy(update={"retries": 0})
                     async with embeddings.session(profile) as provider:
-                        await provider.query(classifier.collection, "Application crash")
+                        query = "Application crash"
+                        if isinstance(source, Collection):
+                            await provider.query(source, query)
+                        elif profile.provider == "omlx":
+                            # Compare the public reference row once the build has vectors.
+                            first = next(iter(source.texts.values()))
+                            matrix = await provider.embed((first, QUERY_PREFIX + query))
+                            reference = matrix[0]
+                        else:
+                            await provider.embed((query,))
                 else:
-                    settings = classifier.settings.model_copy(update={"retries": 0})
+                    settings = reason.model_copy(update={"retries": 0})
                     prompt = json.dumps(
                         {"description": "An application crashed.", "candidates": []}
                     )
@@ -133,4 +148,4 @@ async def check_models(classifier: Classifier) -> bool:
             level, outcome = "INFO", "OK"
         elapsed = round((loop.time() - start) * 1000)
         typer.echo(f"{level} {role} check: {outcome} ({elapsed} ms)", err=True)
-    return passed
+    return passed, reference

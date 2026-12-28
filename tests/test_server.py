@@ -276,6 +276,51 @@ def test_startup_model_checks(
         assert logs.splitlines()[-1].startswith("ERROR Startup failed: model checks")
 
 
+def test_startup_checks_before_build_and_after_failure(
+    tmp_path: Path, environment: dict[str, str]
+) -> None:
+    cache = tmp_path / "cache"
+    environment.update(
+        CWE_MCP_INDEX_DIR=str(cache / "new"),
+        CWE_MCP_INDEX_ON_STARTUP="true",
+        CWE_MCP_CHECK_MODELS_ON_STARTUP="true",
+    )
+    calls = tmp_path / "calls"
+
+    def start(**settings: str) -> str:
+        calls.unlink(missing_ok=True)
+        result = subprocess.run(
+            [sys.executable, SIMULATOR, "serve"],
+            env=environment | settings,
+            input="",
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert result.returncode == 1 and not result.stdout
+        assert "private" not in result.stderr and "Traceback" not in result.stderr
+        return result.stderr
+
+    probes = ["embedding", "reasoning"]
+    assert "Reasoning check: HTTP 404" in start(TEST_REASONING="404")
+    assert calls.read_text().splitlines() == probes and not cache.exists()
+    failed = start(TEST_BUILD="503")
+    assert calls.read_text().splitlines() == [*probes, "embedding"]
+    assert "Index build failed: HTTP 503" in failed
+    assert all(b"private" not in p.read_bytes() for p in cache.iterdir())
+    for failure in ("", "401"):
+        logs = start(TEST_EMBEDDING=failure)
+        assert calls.read_text().splitlines() == probes
+        assert ("Embedding check: HTTP 401" in logs) == bool(failure)
+        assert logs.index("Reasoning check: OK") < logs.index(
+            "Previous index build failed: HTTP 503"
+        )
+        assert "index build --version 5.1 --mode hybrid --live" in logs
+    assert "HTTP 503" in start(CWE_MCP_CHECK_MODELS_ON_STARTUP="false")
+    assert not calls.exists()
+
+
 def test_startup_redacts_credential_in_model_id(
     tmp_path: Path, environment: dict[str, str]
 ) -> None:

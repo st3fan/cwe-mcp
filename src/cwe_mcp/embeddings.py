@@ -2,19 +2,29 @@
 
 import asyncio
 import fcntl
+import os
+import re
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import BinaryIO
 
 import httpx2
 import numpy as np
 from numpy.typing import NDArray
-from openai import APIConnectionError, APIStatusError, AsyncOpenAI, OpenAIError, omit
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncOpenAI,
+    OpenAIError,
+    omit,
+)
 from openai.types import CreateEmbeddingResponse
 from pydantic import Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -104,13 +114,13 @@ class ProviderError(SearchError):
     """One batch failed. No provider content crosses this boundary."""
 
     def __init__(
-        self, message: str = "Embedding provider failed or returned invalid data."
+        self,
+        reason: str = "invalid or incompatible response",
+        *,
+        message: str = "Embedding provider failed or returned invalid data.",
     ) -> None:
         super().__init__(message)
-
-
-class DimensionMismatch(ProviderError):
-    """The provider returned vectors of the wrong size."""
+        self.reason = reason
 
 
 class EmbeddingLimit(SearchError):
@@ -140,7 +150,10 @@ class Session:
         first = collection.catalog.entries[collection.manifest.rows[0][0]]
         matrix = await self.embed(("\n".join(fields(first)), QUERY_PREFIX + text))
         if matrix[0] @ collection.vectors[0] < 0.999:
-            raise ProviderError("Embedding model changed. Check the index revision.")
+            raise ProviderError(
+                "embedding model changed",
+                message="Embedding model changed. Check the index revision.",
+            )
         return matrix[1, :]
 
     async def embed(self, inputs: tuple[str, ...]) -> NDArray[np.float32]:
@@ -188,7 +201,7 @@ class Session:
                     raise ValueError
                 rows = sorted(response.data, key=lambda item: item.index)
                 if any(len(item.embedding) != settings.dimensions for item in rows):
-                    raise DimensionMismatch()
+                    raise ProviderError("incompatible embedding dimensions")
                 if any(item.index != i for i, item in enumerate(rows)):
                     raise ValueError
                 with np.errstate(over="raise", invalid="raise"):
@@ -213,7 +226,14 @@ class Session:
                     and exc.status_code != 429
                     and exc.status_code < 500
                 ):
-                    raise ProviderError() from None
+                    if isinstance(exc, APIStatusError):
+                        status = exc.status_code
+                        if type(status) is int and 100 <= status <= 599:
+                            raise ProviderError(f"HTTP {status}") from None
+                        raise ProviderError() from None
+                    if isinstance(exc, (TimeoutError, APITimeoutError)):
+                        raise ProviderError("timeout") from None
+                    raise ProviderError("connection failure") from None
                 await asyncio.sleep(2**attempt)
             except (
                 OpenAIError,
@@ -256,8 +276,49 @@ async def session(settings: Settings) -> AsyncIterator[Session]:
         raise EmbeddingLimit("Embedding time limit reached.") from None
 
 
+_RETRY = (
+    "Check the first failure in the logs, then retry explicitly with "
+    "index build --version 5.1 --mode hybrid --live (charges may apply)."
+)
+_FAILURE = re.compile(
+    rb"HTTP [1-5][0-9]{2}|timeout|connection failure|invalid or incompatible response|"
+    rb"incompatible embedding dimensions|embedding model changed during build|"
+    rb"configured limit reached|index verification or storage failure"
+)
+
+
+def _reject_previous(lock: BinaryIO) -> None:
+    # Never echo arbitrary file contents, including partial writes and legacy markers.
+    marker = lock.read(128)
+    if not marker:
+        return
+    reason = marker.removeprefix(b"pending\n")
+    if marker.startswith(b"pending\n") and _FAILURE.fullmatch(reason):
+        raise SearchError(f"Previous index build failed: {reason.decode()}. {_RETRY}")
+    raise SearchError(
+        f"Previous index build interrupted or failed (cause unknown). {_RETRY}"
+    )
+
+
+def check_previous_build(directory: Path) -> None:
+    # Read-only diagnostics even when probes fail or building is disabled. A
+    # writer still holding the lock hasn't left an interrupted attempt behind.
+    with (
+        suppress(OSError),
+        directory.with_name(f".{directory.name}.lock").open("rb") as lock,
+    ):
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        if not directory.exists():
+            _reject_previous(lock)
+
+
 async def build(
-    corpus: Corpus, directory: Path, live: bool, *, startup: bool = False
+    corpus: Corpus,
+    directory: Path,
+    live: bool,
+    *,
+    startup: bool = False,
+    reference: NDArray[np.float32] | None = None,
 ) -> dict[str, object]:
     settings = Settings.read()
     try:
@@ -268,9 +329,20 @@ async def build(
         raise SearchError("Check CWE_MCP_BUILD limits.") from None
     if startup:
         settings.retries = 0
+
+    def verify_existing() -> None:
+        collection = Collection.read(
+            corpus, directory, require_vectors=True, profile=settings
+        )
+        # Another builder may have published while our startup checks ran.
+        if reference is not None:
+            assert collection.vectors is not None
+            if reference @ collection.vectors[0] < 0.999:
+                raise SearchError("Embedding model changed. Check the index revision.")
+
     reuse = directory.exists()
     if reuse:
-        Collection.read(corpus, directory, require_vectors=True, profile=settings)
+        verify_existing()
     local = settings.provider == "omlx"
     # Leave space below the gateway's 4 MiB JSON response ceiling.
     width = min(32, 120_000 // settings.dimensions) if local else 32
@@ -298,7 +370,12 @@ async def build(
         directory.parent.mkdir(parents=True, exist_ok=True)
         # Keep the lock inode stable for waiters. A nonempty lock records a
         # possibly charged attempt, even if the process was killed mid-request.
-        with directory.with_name(f".{directory.name}.lock").open("a+b") as lock:
+        path = directory.with_name(f".{directory.name}.lock")
+        with os.fdopen(
+            os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600),
+            "r+b",
+            buffering=0,
+        ) as lock:
             async with asyncio.timeout(settings.max_seconds):
                 while True:
                     try:
@@ -307,23 +384,43 @@ async def build(
                     except BlockingIOError:
                         await asyncio.sleep(0.1)
             if directory.exists():
-                Collection.read(
-                    corpus, directory, require_vectors=True, profile=settings
-                )
+                verify_existing()
                 return report | {"reused": True, **settings.preview(0, 0)}
             if directory.is_symlink():
                 raise SearchError("Choose a fresh index directory, not a broken link.")
-            if startup and lock.seek(0, 2):
-                raise SearchError(
-                    "Previous index build interrupted or failed. Check the provider and "
-                    "retry explicitly with index build --version 5.1 --mode hybrid --live."
-                )
+            if startup:
+                _reject_previous(lock)
             with TemporaryDirectory(dir=directory.parent) as temporary:
-                lock.write(b"pending\n")
-                lock.flush()
+                # Overwrite before truncating: even a killed explicit retry must
+                # never leave an empty marker while the index is missing.
+                if lock.write(b"pending\n") != len(b"pending\n"):
+                    raise OSError
+                lock.truncate()
                 stage = Path(temporary) / "index"
-                result = await _generate(corpus, stage, settings, batches)
-                stage.rename(directory)
+                try:
+                    result = await _generate(
+                        corpus, stage, settings, batches, reference
+                    )
+                    stage.rename(directory)
+                except (SearchError, OSError) as exc:
+                    if isinstance(exc, ProviderError):
+                        reason = exc.reason
+                    elif isinstance(exc, EmbeddingLimit):
+                        reason = (
+                            "timeout"
+                            if isinstance(exc.__context__, TimeoutError)
+                            else "configured limit reached"
+                        )
+                    else:
+                        reason = "index verification or storage failure"
+                    # A failed diagnostic write must leave the pending guard intact.
+                    if not _FAILURE.fullmatch(reason.encode()):
+                        reason = "unknown cause"
+                    with suppress(OSError):
+                        lock.write(reason.encode())
+                    raise SearchError(
+                        f"Index build failed: {reason}. {_RETRY}"
+                    ) from None
                 lock.truncate(0)
                 return report | result
     except TimeoutError:
@@ -335,7 +432,11 @@ async def build(
 
 
 async def _generate(
-    corpus: Corpus, directory: Path, settings: Settings, batches: list[tuple[str, ...]]
+    corpus: Corpus,
+    directory: Path,
+    settings: Settings,
+    batches: list[tuple[str, ...]],
+    reference: NDArray[np.float32] | None,
 ) -> dict[str, object]:
     local = settings.provider == "omlx"
     matrices: list[NDArray[np.float32]] = []
@@ -351,10 +452,13 @@ async def _generate(
                     raise errors.exceptions[0] from None
                 raise
             matrices.extend(task.result() for task in pending)
+            if reference is not None and reference @ matrices[0][0] < 0.999:
+                raise ProviderError("embedding model changed during build")
+            reference = None
     if local:
         for i in range(1, len(matrices)):
             if matrices[i][0] @ matrices[0][0] < 0.999:
-                raise ProviderError("Embedding model changed during build.")
+                raise ProviderError("embedding model changed during build")
             matrices[i] = matrices[i][1:]
     publish(corpus, directory, np.concatenate(matrices), profile=settings)
     return {
