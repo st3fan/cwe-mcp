@@ -32,6 +32,7 @@ class Limits(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CWE_MCP_", hide_input_in_errors=True)
 
     tool_concurrency: int = Field(default=8, ge=1, le=128)
+    check_models_on_startup: bool = False
 
 
 @asynccontextmanager
@@ -60,7 +61,7 @@ class ToolBoundary(Middleware):
             raise ToolError("Invalid arguments. Check the tool input schema.") from None
 
 
-def validate_startup(embedding: embeddings.Settings) -> Limits:
+def validate_startup(embedding: embeddings.Settings) -> tuple[Limits, Settings]:
     """Reject invalid serving settings before spending a catalog build budget."""
     embedding.require_live()
     reserve = embedding.cost(MAX_QUERY_BYTES)
@@ -69,10 +70,11 @@ def validate_startup(embedding: embeddings.Settings) -> Limits:
     ):
         raise SearchError("Embedding budget must cover one 4096-byte query.")
     try:
-        Reasoner(Settings.model_validate({}))
+        reasoning = Settings.model_validate({})
+        Reasoner(reasoning)
     except SettingsError:
         raise ClassificationError("configuration_error") from None
-    return Limits()
+    return Limits(), reasoning
 
 
 def tools(classifier: Classifier, limits: Limits) -> FastMCP:

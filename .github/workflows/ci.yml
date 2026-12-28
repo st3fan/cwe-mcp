@@ -69,7 +69,13 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
-      - run: docker build -t cwe-mcp:test .
+      - name: Build the checked out revision
+        run: |
+          release=''
+          if [[ "$GITHUB_EVENT_NAME" == release && "$GITHUB_REF_NAME" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            release="${GITHUB_REF_NAME#v}"
+          fi
+          docker build --build-arg REVISION="$(git rev-parse HEAD)" --build-arg RELEASE="$release" -t cwe-mcp:test .
       - run: uv run --locked python distribution/check_image.py
       - name: Export the tested image with its Docker health check
         run: skopeo copy --format v2s2 --dest-compress docker-daemon:cwe-mcp:test dir:image

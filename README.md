@@ -13,9 +13,11 @@ token distinct from your provider key. These examples target `develop` with
 startup indexing. For v0.1.0, use the [previous setup](https://github.com/st3fan/cwe-mcp/tree/49b1a61caf9c39bf39ff2b383045abc9acc1cd87#docker-compose)
 with the `0.1.0` tag.
 
-Both examples opt in to sending the public CWE catalog to your provider on
-the first start. Keep the volume: subsequent starts [verify and reuse the index](ABOUT.md#catalog-index-cache)
-offline. The cache never stores your reports or queries.
+Both examples send the public CWE catalog to your provider on the first start.
+Keep the volume to [reuse the index](ABOUT.md#catalog-index-cache). They also
+[test both models](ABOUT.md#startup-diagnostics) on **every start**. These two
+requests can incur charges. Set `CWE_MCP_CHECK_MODELS_ON_STARTUP=false` for
+offline restarts with a cached index.
 
 ### OpenAI
 
@@ -33,6 +35,7 @@ services:
       - OPENAI_API_KEY
       - CWE_MCP_BEARER_TOKEN
       - CWE_MCP_INDEX_ON_STARTUP=true
+      - CWE_MCP_CHECK_MODELS_ON_STARTUP=true
     volumes:
       - cwe-index:/index
     read_only: true
@@ -72,6 +75,7 @@ services:
       - CWE_MCP_EMBEDDING_MODEL=Qwen3-Embedding-0.6B-8bit
       - CWE_MCP_EMBEDDING_REVISION=qwen3-06b-8bit-r1
       - CWE_MCP_INDEX_ON_STARTUP=true
+      - CWE_MCP_CHECK_MODELS_ON_STARTUP=true
     volumes:
       - cwe-index:/index
     read_only: true

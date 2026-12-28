@@ -194,6 +194,13 @@ async def check_http() -> None:
 
 
 async def check_web(container: str, destination: str = "OpenAI") -> None:
+    startup = docker("logs", container)
+    assert startup.startswith("INFO Starting cwe-mcp")
+    if revision := os.getenv("GITHUB_SHA"):
+        assert f"git {revision[:12]}" in startup
+    assert "host.docker.internal" not in startup
+    assert "Embedding check: OK" in startup and "Reasoning check: OK" in startup
+    assert startup.endswith("Startup checks completed")
     async with httpx.AsyncClient(base_url=URL, trust_env=False) as http:
         page = await http.get("/")
         assert (
@@ -213,7 +220,8 @@ async def check_web(container: str, destination: str = "OpenAI") -> None:
         limited = await http.post("/", data={"description": REPORT})
         assert limited.status_code == 429 and int(limited.headers["Retry-After"]) > 600
         assert (
-            docker("logs", container) == "Web classification failed: provider_failure."
+            docker("logs", container)
+            == startup + "\nWeb classification failed: provider_failure."
         )
 
 
@@ -324,7 +332,12 @@ def check_launch() -> None:
         docker(*COMPOSE, "down")
     for launch in (composed, running):
         with launch(
-            SECRETS | {"CWE_MCP_WEB_ENABLED": "true", "CWE_MCP_WEB_MAX_PER_DAY": "2"},
+            SECRETS
+            | {
+                "CWE_MCP_WEB_ENABLED": "true",
+                "CWE_MCP_WEB_MAX_PER_DAY": "2",
+                "CWE_MCP_CHECK_MODELS_ON_STARTUP": "true",
+            },
             simulated=True,
         ) as container:
             asyncio.run(check_web(container))
@@ -384,7 +397,9 @@ def check_image() -> None:
         "CWE_MCP_WEB_ENABLED": "true",
         "CWE_MCP_WEB_MAX_PER_DAY": "2",
     }
-    with composed(SECRETS | local, simulated=True) as container:
+    with composed(
+        SECRETS | local | {"CWE_MCP_CHECK_MODELS_ON_STARTUP": "true"}, simulated=True
+    ) as container:
         docker(
             "exec",
             container,

@@ -15,6 +15,7 @@ services:
       # On a cache miss, send the public catalog to the provider. Charges may apply.
       - CWE_MCP_INDEX_ON_STARTUP=${CWE_MCP_INDEX_ON_STARTUP:-true}
       - CWE_MCP_INDEX_DIR
+      - CWE_MCP_CHECK_MODELS_ON_STARTUP
       - CWE_MCP_BUILD_MAX_USD
       - CWE_MCP_BUILD_MAX_REQUESTS
       - CWE_MCP_BUILD_MAX_SECONDS

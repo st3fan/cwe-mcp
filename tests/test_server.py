@@ -229,6 +229,71 @@ def test_stdio(
     assert "private" not in capfd.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "embedding,reasoning,first,second",
+    [
+        ("", "", "OK", "OK"),
+        ("503", "404", "HTTP 503", "HTTP 404"),
+        ("short", "", "incompatible embedding dimensions", "OK"),
+        ("", "malformed", "OK", "invalid"),
+        ("connection", "timeout", "connection failure", "timeout"),
+    ],
+)
+def test_startup_model_checks(
+    tmp_path: Path,
+    environment: dict[str, str],
+    embedding: str,
+    reasoning: str,
+    first: str,
+    second: str,
+) -> None:
+    environment.update(
+        CWE_MCP_CHECK_MODELS_ON_STARTUP="true",
+        CWE_MCP_EMBEDDING_RETRIES="2",
+        CWE_MCP_REASONING_RETRIES="2",
+        CWE_MCP_REASONING_TIMEOUT_SECONDS="1" if reasoning == "timeout" else "30",
+        TEST_EMBEDDING=embedding,
+        TEST_REASONING=reasoning,
+    )
+    result = subprocess.run(
+        [sys.executable, SIMULATOR, "serve"],
+        env=environment,
+        input="",
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    logs = result.stderr
+    assert not result.stdout and "private" not in logs and "Traceback" not in logs
+    assert logs.startswith("INFO Starting cwe-mcp") and "reused" in logs
+    assert "Transport: stdio" in logs and "gpt-5.4" in logs
+    assert f"Embedding check: {first}" in logs and f"Reasoning check: {second}" in logs
+    assert (tmp_path / "calls").read_text().splitlines() == ["embedding", "reasoning"]
+    assert (result.returncode == 0) == (not embedding and not reasoning)
+    assert ("Startup checks completed" in logs) == (result.returncode == 0)
+    if result.returncode:
+        assert logs.splitlines()[-1].startswith("ERROR Startup failed: model checks")
+
+
+def test_startup_redacts_credential_in_model_id(
+    tmp_path: Path, environment: dict[str, str]
+) -> None:
+    environment["CWE_MCP_REASONING_MODEL"] = environment["OPENAI_API_KEY"]
+    result = subprocess.run(
+        [sys.executable, SIMULATOR, "serve"],
+        env=environment,
+        input="",
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    assert not result.stdout and "private" not in result.stderr
+    assert "Reasoning model: [redacted]" in result.stderr
+    assert "Model checks skipped" in result.stderr and not (tmp_path / "calls").exists()
+
+
 def test_stdio_rejects_oversize_and_corruption(
     tmp_path: Path, environment: dict[str, str]
 ) -> None:
@@ -306,7 +371,15 @@ def endpoint(
         finally:
             proc.terminate()
             stdout, stderr = proc.communicate(timeout=10)
-            assert not stdout and stderr.splitlines() == expected_stderr, stderr
+            startup, done, runtime = stderr.partition(
+                b"INFO Startup checks completed\n"
+            )
+            assert not stdout and done and runtime.splitlines() == expected_stderr, (
+                stderr
+            )
+            assert b"private" not in startup and b"web.example" not in startup
+            assert f"HTTP port={port}".encode() in startup
+            assert b"Model checks skipped" in startup
 
 
 @pytest.mark.parametrize(
@@ -321,6 +394,7 @@ def endpoint(
         ("WEB_CONCURRENCY", "", "1 to 16"),
         ("WEB_MAX_PER_DAY", "0", "1 to 100000"),
         ("TOOL_CONCURRENCY", "129", "1 to 128"),
+        ("CHECK_MODELS_ON_STARTUP", "private-invalid", "true or false"),
     ],
 )
 def test_http_rejects_invalid_settings(
@@ -345,7 +419,9 @@ def test_http_rejects_invalid_settings(
         timeout=15,
     )
     assert result.returncode and not result.stdout
-    assert result.stderr.startswith(key + ":") and hint in result.stderr
+    assert (
+        result.stderr.splitlines()[-1].startswith(key + ":") and hint in result.stderr
+    )
     assert "private" not in result.stderr and "Traceback" not in result.stderr
     assert not (tmp_path / "calls").exists()
 

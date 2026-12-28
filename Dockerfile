@@ -12,6 +12,9 @@ WORKDIR /opt/cwe-mcp
 COPY pyproject.toml uv.lock README.md LICENSE ./
 RUN uv sync --locked --no-dev --no-install-project --no-python-downloads --no-build
 COPY src/ src/
+ARG REVISION
+ARG RELEASE
+RUN printf '%s\n%s\n' "$REVISION" "$RELEASE" > src/cwe_mcp/build.txt
 RUN --network=none uv sync --locked --offline --no-dev --no-editable
 COPY distribution/bundle.py distribution/bundle.sha256 ./
 COPY --from=cwe-data /cwe-5.1-r1.tar /bundle.tar
@@ -31,6 +34,6 @@ ENV PATH="/opt/cwe-mcp/.venv/bin:$PATH" \
     CWE_MCP_HTTP_HOST=0.0.0.0
 USER 10001:10001
 EXPOSE 8000
-HEALTHCHECK --interval=15s --timeout=3s --start-period=6m --retries=3 CMD ["python", "healthcheck.py"]
+HEALTHCHECK --interval=15s --timeout=3s --start-period=7m --retries=3 CMD ["python", "healthcheck.py"]
 ENTRYPOINT ["python", "entrypoint.py"]
 CMD ["serve"]

@@ -23,6 +23,15 @@ async def respond(
         text = json.loads(text["content"])["description"]
     with (root / "calls").open("a") as calls:
         calls.write("reasoning\n" if reasoning else "embedding\n")
+    failure = os.getenv("TEST_REASONING" if reasoning else "TEST_EMBEDDING")
+    if failure == "timeout":
+        await asyncio.Event().wait()
+    if failure == "connection":
+        raise httpx2.ConnectError("private host", request=request)
+    if failure == "malformed":
+        return httpx2.Response(200, json={"error": "private response"})
+    if failure and failure.isdigit():
+        return httpx2.Response(int(failure), text="private response")
     if text == ("private reasoning failure" if reasoning else "private failure"):
         return httpx2.Response(503, text="private response")
     if text == ("private reasoning wait" if reasoning else "private wait"):
@@ -90,7 +99,8 @@ async def respond(
                 {
                     "object": "embedding",
                     "index": 0,
-                    "embedding": [0.0, 1.0] + [0.0] * 1534,
+                    "embedding": [0.0, 1.0]
+                    + [0.0] * (1 if failure == "short" else 1534),
                 }
             ],
             "usage": {"prompt_tokens": 1, "total_tokens": 1},

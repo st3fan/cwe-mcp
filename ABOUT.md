@@ -91,6 +91,41 @@ invalid variable and gives the expected format without printing its value.
 Omit optional limits to use their defaults. An empty string such as
 `CWE_MCP_WEB_CONCURRENCY=` is not a valid integer.
 
+## Startup diagnostics
+
+Run `docker compose logs cwe-mcp` to see the build, active transport, web
+settings, provider, model IDs, limits and verified index. Published images
+include the Git revision and, for a stable release, its version. The package
+version alone may be `0.0.0` on development builds. `serve` writes these
+messages to stderr, keeping stdout available for MCP. Use non-sensitive model
+names: operators with log access can see them, including gateway prefixes.
+
+**`CWE_MCP_CHECK_MODELS_ON_STARTUP=true` sends two small inference requests
+on every start**, even with a cached index. The README examples enable it.
+The app and repository Compose files default to `false`. To enable it in an
+existing deployment, pass the variable to the container and recreate it.
+No index rebuild is required. Provider charges and cold model load times
+apply. An automatic container restart can repeat those charges.
+
+After verifying the index, `serve` checks a fixed embedding query against
+the configured dimensions and, on oMLX, a public reference row. It also
+sends a synthetic report with no candidates to the Responses API and checks
+the structured reply. The checks test compatibility, not classification
+accuracy. They use the normal request and cost limits, without retries,
+and share `CWE_MCP_REASONING_MAX_SECONDS` (default 60 seconds).
+
+```text
+INFO Embedding check: OK (183 ms)
+ERROR Reasoning check: HTTP 404 (92 ms)
+ERROR Startup failed: model checks did not pass
+```
+
+Check the failing model ID, gateway prefix and API route for a 404. For a
+timeout, compare the model load time with the logged timeout and deadline.
+Both checks must pass before the service starts, including local lookups.
+If the first check exhausts the deadline, the log marks the second as skipped.
+Disable the checks for offline restarts. Health checks never repeat them.
+
 ## Catalog index cache
 
 `CWE_MCP_INDEX_ON_STARTUP` defaults to `false` in the application. The Compose
@@ -120,8 +155,8 @@ the [example rate](#external-processing-and-cost)); the oMLX example takes 48.
 The image sets `CWE_MCP_BUILD_MAX_REQUESTS=64`, `CWE_MCP_BUILD_MAX_SECONDS=300`
 and, for OpenAI, `CWE_MCP_BUILD_MAX_USD=0.01`. These estimates are independent
 of query limits. Check your prices. Startup never retries provider requests.
-Allow time for the first build before connecting. Docker gives startup six
-minutes; extend the health check start period if increasing the build timeout.
+Allow time for the first build before connecting. Docker gives startup seven
+minutes; extend the health check start period for longer builds or model checks.
 
 For strictly offline startup or a short stdio timeout, **build explicitly**
 with permission to contact the provider, then mount the cache read-only:
@@ -130,10 +165,11 @@ with permission to contact the provider, then mount the cache read-only:
 CWE_MCP_INDEX_ACCESS=rw docker compose run --rm cwe-mcp \
   index build --version 5.1 --mode hybrid --live
 export CWE_MCP_INDEX_ON_STARTUP=false CWE_MCP_INDEX_ACCESS=ro
+export CWE_MCP_CHECK_MODELS_ON_STARTUP=false
 docker compose up -d --wait
 ```
 
-In the standalone examples edit the flag and add `:ro` to the mount after the
+In the standalone examples disable both flags and add `:ro` to the mount after the
 build. Without opt-in a missing index stops startup. A failed or interrupted
 provider call may still cost money. Fix the cause and rerun the explicit build
 above to authorize another attempt. Startup will not retry it automatically.
@@ -322,7 +358,8 @@ require the catalog, a [hybrid index](DEVELOPING.md#preview-a-hybrid-index),
 `OPENAI_API_KEY`, [embedding settings](DEVELOPING.md#preview-a-hybrid-index) and
 [reasoning settings](#classify-a-report). Set dated prices and budgets that
 cover one 4,096-byte embedding query and one reasoning request at the configured
-input and output token limits. Startup verifies an existing index offline.
+input and output token limits. Startup verifies an existing index offline
+unless you also enable [model checks](#startup-diagnostics).
 The offline catalog CLI needs no API key.
 
 Configure a local MCP client to launch the installed
