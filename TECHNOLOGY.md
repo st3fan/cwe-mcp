@@ -10,7 +10,7 @@
 
 - Distribute one Docker image through GitHub Container Registry. Support `docker run` and Docker Compose with a persistent index volume. Both providers support one-command Compose startup without a setup job. Opt-in oMLX deployments use an operator-managed inference server.
 - Read runtime settings and secrets exclusively from environment variables. Do not read application configuration files, commit secrets or bake credentials into images.
-- Keep request handling stateless. Do not persist submissions or classification histories. Use ordinary files for catalog data and indexes. Avoid databases, vector stores, brokers, distributed queues and Kubernetes.
+- Keep sessions stateless. Do not persist submissions or classification histories. The server may reuse validated results in bounded, process-local memory keyed by report digest. Isolate anonymous results from MCP and discard caches with the loaded catalog. Use ordinary files for catalog data and indexes. Avoid databases, vector stores, brokers, distributed queues and Kubernetes.
 
 ## Access and privacy
 

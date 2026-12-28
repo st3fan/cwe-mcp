@@ -30,6 +30,7 @@ class RateLimited(Exception):
 class AnonymousAccess:
     def __init__(self, classifier: Classifier, settings: WebSettings) -> None:
         self.classifier = classifier
+        self._classify = classifier.for_interface()
         self.settings = settings
         self.attempts: deque[float] = deque(maxlen=settings.max_per_day)
         self.active = 0
@@ -55,6 +56,6 @@ class AnonymousAccess:
         self.attempts.append(now)
         self.active += 1
         try:
-            return await self.classifier.classify(report)
+            return await self._classify(report)
         finally:
             self.active -= 1

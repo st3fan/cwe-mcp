@@ -79,6 +79,7 @@ class WebPage:
                     art=self.art,
                     limit=MAX_QUERY_BYTES,
                     destination=self.access.classifier.embedding.destination,
+                    cache_enabled=self.access.classifier.cache_enabled,
                     version=self.access.classifier.collection.catalog.version,
                 )
             )

@@ -403,7 +403,7 @@ def test_anonymous_admission(
     monkeypatch.setenv("CWE_MCP_WEB_MAX_PER_DAY", "3")
     now = 0.0
     monkeypatch.setattr("cwe_mcp.web_limits.monotonic", lambda: now)
-    engine = Classifier(collection)
+    engine = Classifier(collection, cache_enabled=True)
     web = AnonymousAccess(engine, WebSettings())
 
     async def exercise() -> None:
@@ -432,6 +432,7 @@ def test_anonymous_admission(
         assert isinstance(await engine.classify(REPORT), Answer)
         now = 86_400
         assert isinstance(await web.classify(REPORT), Answer)
+        assert len(provider.calls) == 7
 
     asyncio.run(exercise())
 
