@@ -103,6 +103,15 @@ class BuildLimits(BaseSettings):
 class ProviderError(SearchError):
     """One batch failed. No provider content crosses this boundary."""
 
+    def __init__(
+        self, message: str = "Embedding provider failed or returned invalid data."
+    ) -> None:
+        super().__init__(message)
+
+
+class DimensionMismatch(ProviderError):
+    """The provider returned vectors of the wrong size."""
+
 
 class EmbeddingLimit(SearchError):
     """A request, cost or time limit interrupted the session."""
@@ -178,10 +187,9 @@ class Session:
                 ):
                     raise ValueError
                 rows = sorted(response.data, key=lambda item: item.index)
-                if any(
-                    item.index != i or len(item.embedding) != settings.dimensions
-                    for i, item in enumerate(rows)
-                ):
+                if any(len(item.embedding) != settings.dimensions for item in rows):
+                    raise DimensionMismatch()
+                if any(item.index != i for i, item in enumerate(rows)):
                     raise ValueError
                 with np.errstate(over="raise", invalid="raise"):
                     matrix = np.asarray(
@@ -200,14 +208,13 @@ class Session:
                 self.estimated_usd -= reserve - (settings.cost(used) or Decimal(0))
                 return matrix
             except (TimeoutError, APIConnectionError, APIStatusError) as exc:
-                if (
+                if attempt == settings.retries or (
                     isinstance(exc, APIStatusError)
                     and exc.status_code != 429
                     and exc.status_code < 500
                 ):
-                    break
-                if attempt < settings.retries:
-                    await asyncio.sleep(2**attempt)
+                    raise ProviderError() from None
+                await asyncio.sleep(2**attempt)
             except (
                 OpenAIError,
                 httpx2.HTTPError,
@@ -218,9 +225,7 @@ class Session:
                 LookupError,
             ):
                 break
-        raise ProviderError(
-            "Embedding provider failed or returned invalid data."
-        ) from None
+        raise ProviderError() from None
 
 
 @asynccontextmanager

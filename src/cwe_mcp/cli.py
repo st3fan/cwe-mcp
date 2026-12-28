@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -135,6 +136,8 @@ def _serve_setting_error(exc: ValidationError) -> str:
         "max_per_10_minutes": "WEB_MAX_PER_10_MINUTES: expected an integer from 1 to 100000",
         "concurrency": "WEB_CONCURRENCY: expected an integer from 1 to 16",
         "tool_concurrency": "TOOL_CONCURRENCY: expected an integer from 1 to 128",
+        "check_models_on_startup": "CHECK_MODELS_ON_STARTUP: expected true or false",
+        "index_on_startup": "INDEX_ON_STARTUP: expected true or false",
     }
     if not isinstance(field, str) or field not in hints:
         return "Invalid MCP server settings."
@@ -151,6 +154,16 @@ def _serve_setting_error(exc: ValidationError) -> str:
 @app.command()
 def serve() -> None:
     """Run MCP over stdio or authenticated Streamable HTTP."""
+    build = Path(__file__).with_name("build.txt")
+    revision, release = "", ""
+    if build.is_file():
+        revision, _, release = build.read_text().rstrip("\n").partition("\n")
+    identity = f"package {version('cwe-mcp')}"
+    if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", release):
+        identity += f", release {release}"
+    if re.fullmatch(r"[0-9a-f]{40}", revision):
+        identity += f", git {revision[:12]}"
+    typer.echo(f"INFO Starting cwe-mcp ({identity})", err=True)
     transport = os.getenv("CWE_MCP_TRANSPORT", "stdio")
     if transport not in ("stdio", "http"):
         raise typer.BadParameter("Set CWE_MCP_TRANSPORT to stdio or http.")
@@ -172,24 +185,33 @@ def serve() -> None:
 
     try:
         from .server import run_stdio, tools, validate_startup
+        from .startup import check_models, log_settings
 
         profile = EmbeddingSettings.read()
-        limits = validate_startup(profile)
+        limits, reasoning = validate_startup(profile)
+        index = IndexSettings()
+        http = web = None
         if transport == "http":
             from .server_http import HTTPSettings, run_http
             from .web_limits import WebSettings
 
             http = HTTPSettings.model_validate({})
             web = WebSettings()
+        log_settings(profile, reasoning, limits, index.index_on_startup, http, web)
         corpus, directory = _index_paths(RELEASE.version)
+        reused = True
         if not directory.exists():
-            if not IndexSettings().index_on_startup:
+            if not index.index_on_startup:
                 raise SearchError(
                     "Missing hybrid index. Mount a verified index, run index build "
                     "--version 5.1 --mode hybrid --live, or set CWE_MCP_INDEX_ON_STARTUP=true "
                     "with a persistent cache (provider charges may apply)."
                 )
-            asyncio.run(build_embeddings(corpus, directory, live=True, startup=True))
+            typer.echo("INFO Preparing a new hybrid index", err=True)
+            result = asyncio.run(
+                build_embeddings(corpus, directory, live=True, startup=True)
+            )
+            reused = bool(result["reused"])
         try:
             collection = Collection.read(
                 corpus, directory, require_vectors=True, profile=profile
@@ -199,8 +221,20 @@ def serve() -> None:
                 "Cannot verify hybrid collection. Restore a matching index or use a fresh volume."
             ) from None
         classifier = Classifier(collection)
+        typer.echo(
+            f"INFO Verified CWE {collection.catalog.version} hybrid index: "
+            f"{'reused' if reused else 'built'}, {collection.manifest.documents} entries",
+            err=True,
+        )
+        if limits.check_models_on_startup:
+            if not asyncio.run(check_models(classifier)):
+                typer.echo("ERROR Startup failed: model checks did not pass", err=True)
+                raise typer.Exit(1)
+        else:
+            typer.echo("INFO Model checks skipped (disabled)", err=True)
         server = tools(classifier, limits)
-        if transport == "http":
+        typer.echo("INFO Startup checks completed", err=True)
+        if http is not None and web is not None:
             run_http(server, classifier, http, web)
         else:
             asyncio.run(run_stdio(server))
@@ -218,6 +252,9 @@ def serve() -> None:
     except ValidationError as exc:
         typer.echo(_serve_setting_error(exc), err=True)
         raise typer.Exit(1) from None
+    except typer.Exit:
+        # Typer's explicit exit is also a RuntimeError, not an MCP failure.
+        raise
     except ExceptionGroup, ValueError, RuntimeError, OSError:
         typer.echo("MCP server failed. Check settings and message size.", err=True)
         raise typer.Exit(1) from None

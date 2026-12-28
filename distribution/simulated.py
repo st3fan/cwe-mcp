@@ -50,8 +50,11 @@ async def respond(
         "Mac/chat" if local else "gpt-5.4-mini"
     )
     report = json.loads(body["input"][0]["content"])
-    assert "private-report" in report["description"]
-    assert {532, 779} <= {c["id"] for c in report["candidates"]}
+    if report["candidates"]:
+        assert "private-report" in report["description"]
+        assert {532, 779} <= {c["id"] for c in report["candidates"]}
+    else:
+        assert body["store"] is False and body["text"]["format"]["strict"]
     if report["description"].endswith("private-failure"):
         return httpx2.Response(503, text="private-provider-response")
     output = json.dumps(
@@ -73,6 +76,8 @@ async def respond(
             ],
         }
     )
+    if not report["candidates"]:
+        output = json.dumps({"ranked": [], "missing_evidence": "Which check failed?"})
     return httpx2.Response(
         200,
         json={
