@@ -167,7 +167,7 @@ def local_index(
     )
     assert build.exit_code == 0, build.output
     assert "private" not in build.output + (directory / "manifest.json").read_text()
-    assert json.loads(build.output)["estimated_usd"] is None
+    assert json.loads(build.stdout)["estimated_usd"] is None
     return directory
 
 

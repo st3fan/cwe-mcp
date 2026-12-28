@@ -50,15 +50,15 @@ def docker(*args: str, env: dict[str, str] | None = None, fails: bool = False) -
         },
         check=False,
         text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        capture_output=True,
         timeout=60,
     )
-    if "private-" in result.stdout:
+    output = result.stdout + result.stderr
+    if "private-" in output:
         raise AssertionError("Private marker leaked in Docker output")
     if bool(result.returncode) != fails:
-        raise AssertionError(f"Unexpected docker {args[0]} result: {result.stdout}")
-    return result.stdout.strip()
+        raise AssertionError(f"Unexpected docker {args[0]} result: {output}")
+    return (output if fails or args[0] == "logs" else result.stdout).strip()
 
 
 def forward(env: dict[str, str]) -> list[str]:

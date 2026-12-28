@@ -324,16 +324,20 @@ def test_startup_checks_before_build_and_after_failure(
     assert calls.read_text().splitlines() == probes and not cache.exists()
     failed = start(TEST_BUILD="503")
     assert calls.read_text().splitlines() == [*probes, "embedding"]
-    assert "Index build failed: HTTP 503" in failed
+    assert "Index build failed: HTTP 503 during embedding batch 1/1" in failed
     assert all(b"private" not in p.read_bytes() for p in cache.iterdir())
     for failure in ("", "401"):
         logs = start(TEST_EMBEDDING=failure)
         assert calls.read_text().splitlines() == probes
         assert ("Embedding check: HTTP 401" in logs) == bool(failure)
         assert logs.index("Reasoning check: OK") < logs.index(
-            "Previous index build failed: HTTP 503"
+            "Previous index build failed: HTTP 503 during embedding batch 1/1"
         )
-        assert "index build --version 5.1 --mode hybrid --live" in logs
+        assert "No build attempted" in logs
+        assert (
+            "docker compose run --rm cwe-mcp index build --version 5.1 --mode hybrid --live"
+            in logs
+        )
     assert "HTTP 503" in start(CWE_MCP_CHECK_MODELS_ON_STARTUP="false")
     assert not calls.exists()
 
