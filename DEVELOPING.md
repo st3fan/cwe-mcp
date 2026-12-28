@@ -275,8 +275,8 @@ unset OPENAI_API_KEY CWE_MCP_BEARER_TOKEN CWE_MCP_IMAGE CWE_MCP_WEB_ENABLED
 
 ## Contributor checks
 
-Run these from the repository root with Python 3.15. GitHub Actions runs the
-same checks on Linux and macOS. The tests use no external services.
+Run these from the repository root with Python 3.15 on macOS or Linux.
+GitHub Actions runs them only on Linux x86_64. The tests use no external services.
 
 ```sh
 uv lock --check

@@ -10,7 +10,10 @@ classify reports over stdio or authenticated Streamable HTTP.
 
 ## Run with Docker
 
-The Linux AMD64 and ARM64 image includes CWE 5.1 and a keyword index.
+The published Linux x86_64 (`linux/amd64`) image includes CWE 5.1 and a
+keyword index. On ARM64 hosts, use AMD64 emulation with `docker run --platform
+linux/amd64` or [configure Compose](README.md#docker-compose).
+
 **The examples opt in to building catalog embeddings on first start.** This
 sends public catalog text to your provider and can incur charges. Keep the
 [cache volume](#catalog-index-cache) across upgrades. For v0.1.0, see

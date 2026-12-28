@@ -7,6 +7,10 @@ weaknesses. This self-hosted MCP server ranks the matches and explains each one.
 
 ## Docker Compose
 
+Published images target **Linux x86_64 (`linux/amd64`)**. On ARM64 hosts,
+including Apple Silicon, enable AMD64 emulation and add `platform: linux/amd64`
+under `cwe-mcp` in the example you choose.
+
 Choose **one** provider and save its example as `compose.yaml` in an empty
 directory. Set `CWE_MCP_BEARER_TOKEN` in your environment to a long, random
 token distinct from your provider key. These examples target `develop` with
