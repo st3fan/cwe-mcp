@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable
+from hashlib import sha256
 
 from pydantic import ValidationError
 
@@ -53,12 +56,13 @@ def grounded_input(
 
 
 class Classifier:
-    """Share one instance across requests. No reports or decisions survive a call."""
+    """Share paid capacity across interfaces for one verified collection."""
 
-    def __init__(self, collection: Collection) -> None:
+    def __init__(self, collection: Collection, *, cache_enabled: bool = False) -> None:
         if collection.vectors is None:
             raise ClassificationError("retrieval_failure")
         self.collection = collection
+        self.cache_enabled = cache_enabled
         try:
             self.settings = Settings.model_validate({})
             self.embedding = embeddings.Settings.read()
@@ -66,6 +70,24 @@ class Classifier:
             raise ClassificationError("configuration_error") from None
         # Paid searches and classifications share this process-wide capacity.
         self.paid_slots = asyncio.Semaphore(self.settings.concurrency)
+
+    def for_interface(self) -> Callable[[Report], Awaitable[Result]]:
+        """Bind a private result cache to this interface and collection."""
+        if not self.cache_enabled:
+            return self.classify
+        results: OrderedDict[bytes, Result] = OrderedDict()
+
+        async def classify(report: Report) -> Result:
+            # The joined retrieval query loses the boundary between fields.
+            key = sha256(report.model_dump_json().encode()).digest()
+            if key not in results:
+                results[key] = await self.classify(report)
+            results.move_to_end(key)
+            if len(results) > 128:
+                results.popitem(last=False)
+            return results[key]
+
+        return classify
 
     async def classify(self, report: Report) -> Result:
         if self.paid_slots.locked():

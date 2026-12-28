@@ -267,6 +267,27 @@ space. This check cannot identify every model change. Never reuse an alias for
 new weights without changing the revision. If your server exposes a different
 embedding profile, change the settings and recreate the container.
 
+### Classification result cache
+
+By default, `serve` keeps the 128 most recently used classifications per
+interface in memory. Each process has separate caches for MCP and the optional
+web page. An exact match on description and optional context returns the full
+result without calling the provider. This includes `abstained` and `no_candidates`.
+Failures and cancellations are never cached. Simultaneous requests can both
+miss and incur charges. MCP still requires `live: true`, and repeated web
+submissions still count against the anonymous limits.
+
+The server uses a SHA-256 digest of the structured report as the key.
+**Explanations can repeat sensitive details.** Visitors who submit identical
+reports can receive the same result and may infer a previous submission from
+response time. Nothing enters the persistent catalog index. Entries last until
+eviction or restart. The server loads its verified catalog at startup, so
+restart to adopt a changed catalog and start with empty caches.
+
+Set `CWE_MCP_CLASSIFICATION_CACHE_ENABLED=false` and restart the server or
+recreate the container to disable reuse, including for independent benchmark
+runs over MCP. The one-shot CLI and evaluation commands never use this cache.
+
 ### Optional web page
 
 **Anyone who can reach the page can use your inference server or spend your OpenAI budget.** The page and
@@ -285,11 +306,12 @@ and recreate the container to disable the page. Nothing changes for stdio,
 `/mcp` or `/healthz`. The HTTP server still requires a bearer token at startup.
 
 **Use example** fills the field locally. **Classify vulnerability** authorizes
-processing by the named provider. Leave out confidential details. The server sends normalized
+processing by the named provider. Leave out confidential details. Unless it can
+[reuse a result](#classification-result-cache), the server sends normalized
 report text for embedding when needed, then the report and selected
 CWE evidence for reasoning. The page accepts a description up to 4,096 UTF-8
 bytes in a form body up to 16 KiB. It keeps the report on screen for editing,
-without application storage, browser history entries or automatic resubmission.
+without browser storage, history entries or automatic resubmission.
 Review the primary match, alternatives and independent weaknesses against the
 linked MITRE entries. A request for more detail or an empty search is distinct
 from a service error.

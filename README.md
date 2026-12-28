@@ -23,6 +23,10 @@ Keep the volume to [reuse the index](ABOUT.md#catalog-index-cache). They also
 requests can incur charges. Set `CWE_MCP_CHECK_MODELS_ON_STARTUP=false` for
 offline restarts with a cached index.
 
+By default, the server [keeps classification results in memory](ABOUT.md#classification-result-cache)
+for identical reports. Explanations may repeat sensitive details. To opt out,
+add `- CWE_MCP_CLASSIFICATION_CACHE_ENABLED=false` under `environment`.
+
 ### OpenAI
 
 Set `OPENAI_API_KEY` in your environment. The first build (47 requests, $0.01

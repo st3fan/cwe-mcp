@@ -136,6 +136,7 @@ def _serve_setting_error(exc: ValidationError) -> str:
         "max_per_10_minutes": "WEB_MAX_PER_10_MINUTES: expected an integer from 1 to 100000",
         "concurrency": "WEB_CONCURRENCY: expected an integer from 1 to 16",
         "tool_concurrency": "TOOL_CONCURRENCY: expected an integer from 1 to 128",
+        "classification_cache_enabled": "CLASSIFICATION_CACHE_ENABLED: expected true or false",
         "check_models_on_startup": "CHECK_MODELS_ON_STARTUP: expected true or false",
         "index_on_startup": "INDEX_ON_STARTUP: expected true or false",
     }
@@ -246,7 +247,9 @@ def serve() -> None:
                 )
             )
             collection = read_index(reused=bool(result["reused"]))
-        classifier = Classifier(collection)
+        classifier = Classifier(
+            collection, cache_enabled=limits.classification_cache_enabled
+        )
         server = tools(classifier, limits)
         typer.echo("INFO Startup checks completed", err=True)
         if http is not None and web is not None:

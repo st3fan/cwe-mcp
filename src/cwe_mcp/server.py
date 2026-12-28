@@ -33,6 +33,7 @@ class Limits(BaseSettings):
 
     tool_concurrency: int = Field(default=8, ge=1, le=128)
     check_models_on_startup: bool = False
+    classification_cache_enabled: bool = True
 
 
 @asynccontextmanager
@@ -80,6 +81,12 @@ def validate_startup(embedding: embeddings.Settings) -> tuple[Limits, Settings]:
 def tools(classifier: Classifier, limits: Limits) -> FastMCP:
     collection = classifier.collection
     catalog = collection.catalog
+    classify = classifier.for_interface()
+    cache_notice = (
+        " The server reuses results in memory for identical reports."
+        if classifier.cache_enabled
+        else ""
+    )
     embedding = classifier.embedding
     destination = embedding.destination
     processing = "paid embedding" if embedding.provider == "openai" else "embedding"
@@ -125,7 +132,7 @@ def tools(classifier: Classifier, limits: Limits) -> FastMCP:
     # Keep the union of object results at the root, as in the CLI.
     @server.tool(
         output_schema={"type": "object", **TypeAdapter(Result).json_schema()},
-        description=f"Map a reported vulnerability to ranked CWEs or return abstained or no_candidates. Set live to true only with permission to send the report and catalog evidence to {destination} for {processing} and reasoning. Use at most 4096 UTF-8 bytes including the newline before optional context.",
+        description=f"Map a reported vulnerability to ranked CWEs or return abstained or no_candidates. Set live to true only with permission to send the report and catalog evidence to {destination} for {processing} and reasoning. Use at most 4096 UTF-8 bytes including the newline before optional context.{cache_notice}",
     )
     async def classify_vulnerability(
         description: str,
@@ -144,7 +151,7 @@ def tools(classifier: Classifier, limits: Limits) -> FastMCP:
                 "Expected nonblank report fields without NUL, at most 4096 UTF-8 bytes combined."
             ) from None
         try:
-            return await classifier.classify(report)
+            return await classify(report)
         except ClassificationError as exc:
             messages = {
                 "busy": "retry later.",

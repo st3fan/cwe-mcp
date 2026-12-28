@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -206,6 +207,22 @@ async def check_classification(client: Client, root: Path) -> None:
             lookup and item["url"] == lookup.url and item["name"] == lookup.record.name
         )
     assert data["ranked"][1]["review_justification"]
+    before = calls.read_bytes()
+    report = {"description": "private report", "context": "XYZ"}
+    assert (await client.call_tool(tool, {**report, "live": False})).is_error
+    repeat = await client.call_tool(tool, {**report, "live": True})
+    assert repeat.structured_content == data
+    repeat = await client.call_tool(
+        tool, {"description": "private unclear", "live": True}
+    )
+    assert repeat.structured_content == unclear.structured_content
+    assert calls.read_bytes() == before
+    for changed in (
+        {**report, "context": "XYZ!"},
+        {"description": "private report\nXYZ"},
+    ):
+        assert not (await client.call_tool(tool, {**changed, "live": True})).is_error
+    assert calls.read_bytes() == before + b"embedding\nreasoning\n" * 2
 
 
 def test_stdio(
@@ -381,6 +398,14 @@ def expected_stderr() -> list[bytes]:
 def endpoint(
     environment: dict[str, str], web_enabled: bool, expected_stderr: list[bytes]
 ) -> Iterator[str]:
+    with http_server(environment, web_enabled, expected_stderr) as url:
+        yield url
+
+
+@contextmanager
+def http_server(
+    environment: dict[str, str], web_enabled: bool, expected_stderr: list[bytes]
+) -> Iterator[str]:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -439,6 +464,7 @@ def endpoint(
         ("WEB_CONCURRENCY", "", "1 to 16"),
         ("WEB_MAX_PER_DAY", "0", "1 to 100000"),
         ("TOOL_CONCURRENCY", "129", "1 to 128"),
+        ("CLASSIFICATION_CACHE_ENABLED", "private-invalid", "true or false"),
         ("CHECK_MODELS_ON_STARTUP", "private-invalid", "true or false"),
     ],
 )
@@ -597,6 +623,43 @@ def test_public_form(
             and 0 < int(limited.headers["Retry-After"]) <= 600
         )
         assert calls.read_bytes() == before
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_classification_cache(
+    enabled: bool, environment: dict[str, str], tmp_path: Path
+) -> None:
+    if not enabled:
+        environment["CWE_MCP_CLASSIFICATION_CACHE_ENABLED"] = "false"
+    environment["CWE_MCP_WEB_MAX_PER_10_MINUTES"] = "2"
+    calls = tmp_path / "calls"
+    report = {"description": "private report XYZ"}
+
+    async def exercise(endpoint: str) -> None:
+        async with Client(endpoint + "/mcp", auth=BearerAuth(TOKEN)) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+            notice = tools["classify_vulnerability"].description or ""
+            assert ("in memory" in notice) == enabled
+            for _ in range(2):
+                answer = await client.call_tool(
+                    "classify_vulnerability", {**report, "live": True}
+                )
+                assert not answer.is_error
+        expected = b"embedding\nreasoning\n" * (1 if enabled else 2)
+        assert calls.read_bytes() == expected
+        async with httpx.AsyncClient(
+            base_url=endpoint, headers={"Origin": endpoint}, trust_env=False
+        ) as http:
+            assert ("in memory" in (await http.get("/")).text) == enabled
+            first = await http.post("/", data=report)
+            assert first.status_code == 200
+            assert calls.read_bytes() == expected + b"embedding\nreasoning\n"
+            assert (await http.post("/", data=report)).content == first.content
+            assert (await http.post("/", data=report)).status_code == 429
+            assert calls.read_bytes() == expected * 2
+
+    with http_server(environment, True, []) as url:
+        asyncio.run(exercise(url))
 
 
 def test_web_reasoning_failures(endpoint: str, expected_stderr: list[bytes]) -> None:
