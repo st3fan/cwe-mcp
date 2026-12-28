@@ -1,6 +1,7 @@
 # Docker image and CWE data bundle
 
-Build from the repository root with Docker BuildKit on Linux AMD64 or ARM64:
+To match CI, build from the repository root with Docker BuildKit on Linux
+x86_64 (`linux/amd64`):
 
 ```sh
 docker build -t cwe-mcp:test .
@@ -38,7 +39,7 @@ key nor a network connection after [source setup](../DEVELOPING.md#install-from-
 ## Image tags
 
 The [CI workflow](../.github/workflows/ci.yml) publishes `ghcr.io/st3fan/cwe-mcp`
-after the application checks and both native image tests pass:
+after the application and Linux AMD64 image checks pass:
 
 | Event | Docker tags |
 | --- | --- |
@@ -54,10 +55,10 @@ Use three numeric version components without leading zeros or suffixes. Publish
 from the intended release commit. Each stable release moves `latest`, even for
 an older maintenance line. `develop` moves independently of `latest`.
 
-CI combines the tested Linux AMD64 and ARM64 images without rebuilding them.
-The assembly log records both platform digests and the multi-platform digest.
-Only the publishing job can write packages. It publishes the version before
-moving `latest` and checks each tag against the assembled digest. Check the
+CI exports the tested image without rebuilding it, verifies its platform and
+Docker health check offline and records the manifest digest. Only the publishing
+job can write packages. It checks the downloaded image against that digest,
+publishes the version before moving `latest` and verifies each remote tag. Check the
 workflow summary for the verified references. Publication does not change
 package visibility or deploy the image.
 
@@ -80,7 +81,7 @@ digest, Compose files and volume names. Choose one migration path:
   at `/index:ro` and set the same variable. To switch to automatic profile
   selection, unset the exact path and start with a fresh cache volume.
 
-For deployments, record the known-good multi-platform digest and use
+For deployments, record the known-good image digest and use
 `ghcr.io/st3fan/cwe-mcp@sha256:…` with the full digest. To upgrade, set the new
 reference, run `docker compose pull` and `docker compose up -d --wait`, then
 repeat the [authenticated lookup](../ABOUT.md#run-with-docker). To roll back,
@@ -92,10 +93,10 @@ recreate it with the old settings. Do not remove volumes needed for rollback.
 
 1. Check the GHCR package visibility. If private, obtain separate approval
    before changing it. Check dated prices, the data pin and notices.
-2. In a clean environment with no registry credentials, inspect the full image
-   reference with `docker buildx imagetools inspect "$CWE_MCP_IMAGE"`. Record
-   the index digest and compare both Linux platform digests with the tested
-   AMD64 and ARM64 builds. Pull anonymously on each platform.
+2. On Linux x86_64 with no registry credentials, run `docker buildx imagetools
+   inspect "$CWE_MCP_IMAGE"`. Compare the manifest digest with the one recorded
+   by CI and confirm `docker pull --platform linux/amd64 "$CWE_MCP_IMAGE"` works
+   anonymously.
 3. With separate approval for build charges, run the [OpenAI quick start](../README.md#openai)
    using that image. Confirm healthy startup, offline restart, authenticated lookup,
    anonymous denial and shutdown. Do not announce availability until these pass.

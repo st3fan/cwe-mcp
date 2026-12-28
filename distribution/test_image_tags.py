@@ -1,5 +1,5 @@
 import pytest
-from image_index import image_tags
+from image_tags import image_tags
 
 
 @pytest.mark.parametrize(
