@@ -99,7 +99,10 @@ Otherwise it adds two fixed controls, “Orchid gardening tips” and “zxqvtyz
 Keep these separate from the reviewed insufficient-evidence cases.
 
 Use the [embedding settings](../DEVELOPING.md#preview-a-hybrid-index) and a verified
-hybrid directory. Check the plan against your limits: the full development
+hybrid directory. For live retrieval and grounded evaluations only, set
+`CWE_MCP_EMBEDDING_PRICING_DATE` (`YYYY-MM-DD`), `CWE_MCP_EMBEDDING_USD_PER_MILLION`
+and `CWE_MCP_EMBEDDING_MAX_USD`. The server and index builder ignore these
+values. Check the plan against your limits: the full development
 set needs 77 requests before retries, more than the default 50. Get separate
 approval for the selection, pricing and limits before adding `--live`. Live
 collection sends each normalized wording with its optional context, or one
@@ -217,7 +220,7 @@ An explicit `MAX_INPUT_TOKENS` overrides either default. The runner never
 truncates candidates to fit.
 
 The top-level preview prices reasoning only. Check `embedding.full_plan_usd`
-and the separate [embedding limits](../DEVELOPING.md#preview-a-hybrid-index) too.
+and the separate [embedding budget](#compare-retrieval-methods) too.
 The embedding session spans the run, so either `MAX_SECONDS` can stop it.
 Live collection requires a verified hybrid index and separate approval for
 both budgets. It sends the combined report for embedding when needed, then

@@ -23,7 +23,7 @@ from .classification import ClassificationError, Report, Result
 from .classifier import Classifier
 from .index import SearchError
 from .reasoning import Reasoner, Settings
-from .search import MAX_QUERY_BYTES, Query, Results, search
+from .search import Query, Results, search
 
 MAX_MESSAGE_BYTES = 64 * 1024
 
@@ -63,13 +63,8 @@ class ToolBoundary(Middleware):
 
 
 def validate_startup(embedding: embeddings.Settings) -> tuple[Limits, Settings]:
-    """Reject invalid serving settings before spending a catalog build budget."""
+    """Reject invalid serving settings before contacting either model."""
     embedding.require_live()
-    reserve = embedding.cost(MAX_QUERY_BYTES)
-    if embedding.provider == "openai" and (
-        reserve is None or not embedding.max_usd or reserve > embedding.max_usd
-    ):
-        raise SearchError("Embedding budget must cover one 4096-byte query.")
     try:
         reasoning = Settings.model_validate({})
         Reasoner(reasoning)
@@ -156,7 +151,7 @@ def tools(classifier: Classifier, limits: Limits) -> FastMCP:
             messages = {
                 "busy": "retry later.",
                 "configuration_error": "check server settings.",
-                "limit_reached": "check request, time, token and cost limits.",
+                "limit_reached": "check request, time and token limits.",
                 "retrieval_failure": "could not retrieve candidates.",
                 "provider_failure": "reasoning request failed.",
                 "invalid_output": "the model response failed validation.",

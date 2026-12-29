@@ -3,8 +3,12 @@
 import asyncio
 from collections import Counter
 from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from time import monotonic
+
+from pydantic import Field
 
 from .embeddings import ProviderError, Session, Settings, session
 from .evaluation import Answer, DatasetError, assess_dataset
@@ -15,6 +19,41 @@ from .search import Mode, Query, Results, rank
 METHODS: tuple[Mode, ...] = ("keyword", "semantic", "hybrid", "expanded")
 CUTOFFS = (5, 10, 20)
 CONTROLS = {"unrelated": "Orchid gardening tips", "meaningless": "zxqvtyzz"}
+
+
+class EvaluationEmbeddings(Settings):
+    """Only benchmark runs need a price and a total token allowance."""
+
+    pricing_date: date | None = None
+    usd_per_million: Decimal | None = Field(
+        default=None, gt=0, max_digits=12, decimal_places=6
+    )
+    max_usd: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=9)
+
+    def preview(self, requests: int, allowance: int) -> dict[str, object]:
+        plan = super().preview(requests, allowance)
+        plan["full_plan_usd"] = (
+            str(allowance * (1 + self.retries) * self.usd_per_million / 1_000_000)
+            if self.usd_per_million
+            else None
+        )
+        return plan
+
+    @property
+    def token_limit(self) -> int:
+        if not self.pricing_date or not self.usd_per_million or not self.max_usd:
+            raise DatasetError(
+                "Live embedding evaluation requires dated pricing and max USD."
+            )
+        return int(self.max_usd * 1_000_000 // self.usd_per_million)
+
+    def cost(self, provider: Session) -> Decimal:
+        assert self.usd_per_million
+        return (
+            (provider.tokens + provider.unreported_tokens)
+            * self.usd_per_million
+            / 1_000_000
+        )
 
 
 @dataclass
@@ -135,7 +174,7 @@ def expansion_changes(
 async def evaluate(
     dataset: Path, corpus: Corpus, directory: Path, live: bool
 ) -> dict[str, object]:
-    settings = Settings.read()
+    settings = EvaluationEmbeddings.read()
     if settings.provider != "openai":
         raise SearchError("Evaluation requires the OpenAI provider.")
     metadata, assessments = assess_dataset(dataset, corpus.catalog)
@@ -179,7 +218,7 @@ async def evaluate(
     provider: Session | None = None
     stop_reason = None
     try:
-        async with session(settings) as provider:
+        async with session(settings, token_limit=settings.token_limit) as provider:
             for cid, query in queries.items():
                 start = monotonic()
                 requests_before = provider.requests
@@ -215,7 +254,7 @@ async def evaluate(
         if provider is None:
             raise
         stop_reason = str(exc)
-    cost = str(provider.estimated_usd)
+    cost = str(settings.cost(provider))
     report.update(
         complete=stop_reason is None
         and all(item.results is not None for item in observations["semantic"].values()),

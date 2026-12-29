@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -17,7 +18,7 @@ from pydantic_ai.exceptions import (
 
 from . import embeddings, reasoning
 from .classification import ClassificationError
-from .index import QUERY_PREFIX, Collection, Corpus, SearchError
+from .index import QUERY_PREFIX, Collection, Corpus, Manifest, SearchError, digest
 
 if TYPE_CHECKING:
     from .server import Limits
@@ -29,7 +30,6 @@ def log_settings(
     embedding: embeddings.Settings,
     reason: reasoning.Settings,
     limits: Limits,
-    build: bool,
     http: HTTPSettings | None,
     web: WebSettings | None,
 ) -> None:
@@ -47,7 +47,7 @@ def log_settings(
     else:
         typer.echo("INFO Web: disabled", err=True)
     typer.echo(
-        f"INFO Provider: {embedding.provider}, index on startup={build}, "
+        f"INFO Provider: {embedding.provider}, "
         f"model checks={limits.check_models_on_startup}",
         err=True,
     )
@@ -68,13 +68,94 @@ def log_settings(
             if isinstance(settings, embeddings.Settings)
             else f"max output tokens={settings.max_output_tokens}"
         )
-        cost = f", max USD={settings.max_usd}" if settings.max_usd is not None else ""
         typer.echo(
             f"INFO {role} model: {model}, {detail}, timeout={settings.timeout_seconds}s, "
             f"deadline={settings.max_seconds}s, concurrency={settings.concurrency}, "
-            f"max requests={settings.max_requests}{cost}",
+            f"max requests={settings.max_requests}",
             err=True,
         )
+
+
+async def prepare_index(
+    corpus: Corpus,
+    directory: Path,
+    profile: embeddings.Settings,
+    checks: reasoning.Settings | None,
+) -> Collection:
+    def verified(status: str) -> Collection:
+        try:
+            collection = Collection.read(
+                corpus, directory, require_vectors=True, profile=profile
+            )
+        except SearchError:
+            raise SearchError(
+                "Cannot verify hybrid collection. Restore a matching index or use a fresh volume."
+            ) from None
+        typer.echo(
+            f"INFO Verified CWE {collection.catalog.version} hybrid index: "
+            f"{status}, {collection.manifest.documents} entries",
+            err=True,
+        )
+        return collection
+
+    def checked() -> bool:
+        if checks is None:
+            return True
+        try:
+            with marker.open("rb") as stream:
+                passed = stream.read(3) == b"ok"
+        except FileNotFoundError:
+            return False
+        except OSError:
+            raise SearchError("Cannot read the model check record.") from None
+        if passed:
+            typer.echo(
+                "INFO Model checks skipped (already passed for this pair)", err=True
+            )
+        return passed
+
+    if checks is None:
+        typer.echo("INFO Model checks skipped (disabled)", err=True)
+    else:
+        pair = Manifest.cache_key(corpus, profile) + checks.model
+        marker = directory.with_name(f".{directory.name}.{digest(pair.encode())}.check")
+
+    # A verified warm start needs no write access. Recheck under the lock if
+    # another process could still be checking the pair or building the index.
+    collection = verified("reused") if directory.exists() else None
+    if collection and checked():
+        return collection
+    async with embeddings.index_lock(
+        directory, profile.max_seconds, startup=True
+    ) as lock:
+        if not collection and directory.exists():
+            collection = verified("reused")
+        reference = None
+        if checks is not None and not checked():
+            # Exclusive creation records an attempt before either network request.
+            # An empty or partial file is never interpreted as a successful probe.
+            if marker.exists():
+                raise SearchError(
+                    f"Previous model checks failed or were interrupted. {embeddings.RECOVERY}"
+                )
+            with marker.open("xb", buffering=0) as record:
+                os.fsync(record.fileno())
+                passed, reference = await check_models(
+                    profile, checks, collection or corpus
+                )
+                if not passed:
+                    raise SearchError(
+                        f"Startup failed: model checks did not pass. {embeddings.RECOVERY}"
+                    )
+                if record.write(b"ok") != 2:
+                    raise OSError
+                os.fsync(record.fileno())
+        if collection:
+            return collection
+        await embeddings.build(
+            corpus, directory, live=True, startup_lock=lock, reference=reference
+        )
+        return verified("built")
 
 
 def _failure(exc: ClassificationError | SearchError | TimeoutError) -> str:

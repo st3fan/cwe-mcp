@@ -11,9 +11,10 @@ from typer.testing import CliRunner
 from cwe_mcp.catalog_store import _publish
 from cwe_mcp.catalog_xml import parse_catalog
 from cwe_mcp.cli import app
-from cwe_mcp.embeddings import build
+from cwe_mcp.embeddings import Settings, build
 from cwe_mcp.index import Collection, Corpus, SearchError, publish
 from cwe_mcp.search import Query, Traversal, rank, search
+from cwe_mcp.startup import prepare_index
 
 runner = CliRunner()
 BUILD = ["index", "build", "--version", "5.1"]
@@ -110,9 +111,6 @@ HYBRID = [*BUILD, "--mode", "hybrid"]
 def embeddings(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     monkeypatch.setenv("OPENAI_API_KEY", "private-key")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid")
-    monkeypatch.setenv("CWE_MCP_EMBEDDING_PRICING_DATE", "2026-12-26")
-    monkeypatch.setenv("CWE_MCP_EMBEDDING_USD_PER_MILLION", "1")
-    monkeypatch.setenv("CWE_MCP_EMBEDDING_MAX_USD", "0.02")
     calls: list[list[str]] = []
 
     async def respond(
@@ -152,7 +150,7 @@ def test_hybrid_preview_build_reuse(
     assert not embeddings and not directory.exists()
     result = runner.invoke(app, [*HYBRID, "--live"])
     assert result.exit_code == 0, (result.output, result.exception)
-    assert json.loads(result.stdout)["estimated_usd"] == "0.000001"
+    assert json.loads(result.stdout)["tokens"] == 1
     assert "Embedding batch 1/1 completed" in result.stderr
     assert result.stderr.index("verification") < result.stderr.index("publication")
     assert "Index build completed" in result.stderr
@@ -195,17 +193,18 @@ def test_concurrent_startup_and_interrupted_build(
         return response
 
     async def exercise() -> None:
+        profile = Settings.read()
         with monkeypatch.context() as patch:
             patch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", pause)
-            first = asyncio.create_task(build(corpus, target, live=True, startup=True))
+            first = asyncio.create_task(prepare_index(corpus, target, profile, None))
             await asyncio.wait_for(started.wait(), timeout=5)
             first.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await first
         assert not target.exists()
         with pytest.raises(SearchError, match="embedding batch 2/2") as interrupted:
-            await build(corpus, target, live=True, startup=True)
-        assert "docker compose run --rm cwe-mcp index build" in str(interrupted.value)
+            await prepare_index(corpus, target, profile, None)
+        assert "dedicated index volume" in str(interrupted.value)
         marker = target.parent / ".index.lock"
         assert b"private" not in marker.read_bytes()
         for data, expected in [
@@ -215,23 +214,23 @@ def test_concurrent_startup_and_interrupted_build(
         ]:
             marker.write_bytes(data)
             with pytest.raises(SearchError, match=expected) as blocked:
-                await build(corpus, target, live=True, startup=True)
+                await prepare_index(corpus, target, profile, None)
             assert "private" not in str(blocked.value) and "404" not in str(
                 blocked.value
             )
         assert len(embeddings) == 2
         owner, waiter = await asyncio.gather(
             build(corpus, target, live=True),
-            build(corpus, target, live=True, startup=True),
+            prepare_index(corpus, target, profile, None),
         )
-        assert owner["requests"] == 2 and waiter["reused"] and waiter["batches"] == 0
+        assert owner["requests"] == 2 and waiter.manifest.documents == 33
         assert len(embeddings) == 4
         Collection.read(corpus, target, require_vectors=True)
 
     asyncio.run(exercise())
 
 
-def test_no_spend_on_bad_destination_or_build_budget(
+def test_no_requests_on_bad_destination(
     release: Path, embeddings: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     parent = release.parent / "cache"
@@ -239,11 +238,7 @@ def test_no_spend_on_bad_destination_or_build_budget(
     parent.touch()
     result = runner.invoke(app, [*HYBRID, "--live"])
     assert result.exit_code == 1 and "writable cache" in result.stderr
-    parent.unlink()
-    monkeypatch.setenv("CWE_MCP_BUILD_MAX_USD", "0.000001")
-    result = runner.invoke(app, [*HYBRID, "--live"])
-    assert result.exit_code == 1 and "limits" in result.stderr
-    assert not embeddings and not parent.exists()
+    assert not embeddings and parent.is_file()
 
 
 @pytest.mark.parametrize("change", ["swap", "short", "model", "nan"])
@@ -281,7 +276,6 @@ def test_matrix_verification(
         "dimensions",
         "zero",
         "model",
-        "budget",
         "timeout",
         "retry",
     ],
@@ -294,8 +288,6 @@ def test_failed_build(
 ) -> None:
     new = keyword.parent / "new"
     monkeypatch.setenv("CWE_MCP_INDEX_DIR", str(new))
-    if failure == "budget":
-        monkeypatch.setenv("CWE_MCP_EMBEDDING_MAX_USD", "0.000001")
     if failure == "retry":
         monkeypatch.setenv("CWE_MCP_EMBEDDING_MAX_REQUESTS", "1")
         monkeypatch.setenv("CWE_MCP_EMBEDDING_RETRIES", "1")
@@ -340,7 +332,7 @@ def test_failed_build(
     assert (
         result.exit_code == 1 and not result.stdout and "private" not in result.stderr
     )
-    assert not new.exists() and len(embeddings) == (0 if failure == "budget" else 1)
+    assert not new.exists() and len(embeddings) == 1
     monkeypatch.delenv("CWE_MCP_INDEX_DIR")
     assert runner.invoke(app, SEARCH, input="XYZ").exit_code == 0
 

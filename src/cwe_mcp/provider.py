@@ -91,9 +91,6 @@ class EmbeddingProfile(Provider):
     model_config = SettingsConfigDict(env_prefix="CWE_MCP_EMBEDDING_")
     model: str = Field(default="text-embedding-3-small", max_length=256)
     dimensions: int = Field(default=1536, ge=1, le=4096)
-    revision: str | None = Field(
-        default=None, pattern=r"^[A-Za-z0-9._-]{1,128}$", exclude_if=lambda v: v is None
-    )
     max_input_tokens: int | None = Field(
         default=None, gt=0, exclude_if=lambda v: v is None
     )
@@ -101,12 +98,10 @@ class EmbeddingProfile(Provider):
     @model_validator(mode="after")
     def check_model(self) -> Self:
         if self.provider == "omlx":
-            if (
-                "model" not in self.model_fields_set
-                or not re.fullmatch(LOCAL_MODEL, self.model)
-                or not self.revision
+            if "model" not in self.model_fields_set or not re.fullmatch(
+                LOCAL_MODEL, self.model
             ):
-                raise ValueError("Specify an oMLX embedding model and revision")
+                raise ValueError("Specify an oMLX embedding model")
             if "dimensions" not in self.model_fields_set:
                 self.dimensions = 1024
             if self.max_input_tokens is None:
@@ -114,7 +109,6 @@ class EmbeddingProfile(Provider):
         elif (
             self.model != "text-embedding-3-small"
             or self.dimensions != 1536
-            or self.revision
             or self.max_input_tokens
         ):
             raise ValueError("Incompatible OpenAI embedding settings")

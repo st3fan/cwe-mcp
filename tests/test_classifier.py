@@ -45,17 +45,7 @@ def collection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Collection:
     monkeypatch.setenv("OPENAI_BASE_URL", "https://invalid.example")
     monkeypatch.setenv("CWE_MCP_CATALOG_DIR", str(tmp_path))
     monkeypatch.setenv("CWE_MCP_INDEX_DIR", str(tmp_path / "index"))
-    for suffix, value in {
-        "EMBEDDING_PRICING_DATE": "2026-12-26",
-        "EMBEDDING_USD_PER_MILLION": "1",
-        "EMBEDDING_MAX_USD": "0.01",
-        "REASONING_MODEL": "gpt-5.4",
-        "REASONING_PRICING_DATE": "2026-12-26",
-        "REASONING_INPUT_USD_PER_MILLION": "1",
-        "REASONING_OUTPUT_USD_PER_MILLION": "3",
-        "REASONING_MAX_USD": "0.05",
-    }.items():
-        monkeypatch.setenv(f"CWE_MCP_{suffix}", value)
+    monkeypatch.setenv("CWE_MCP_REASONING_MODEL", "gpt-5.4")
     return Collection.read(corpus, tmp_path / "index", require_vectors=True)
 
 
@@ -156,7 +146,6 @@ def local_index(
         "OMLX_BASE_URL": "https://private.example:9443/v1/",
         "OMLX_API_KEY": "private-local",
         "CWE_MCP_EMBEDDING_MODEL": "Mac/embed",
-        "CWE_MCP_EMBEDDING_REVISION": "r1",
         "CWE_MCP_EMBEDDING_DIMENSIONS": "1536",
         "CWE_MCP_REASONING_MODEL": "Mac/chat",
         "OPENAI_PROJECT_ID": "private-project",
@@ -167,7 +156,10 @@ def local_index(
     )
     assert build.exit_code == 0, build.output
     assert "private" not in build.output + (directory / "manifest.json").read_text()
-    assert json.loads(build.stdout)["estimated_usd"] is None
+    assert (
+        "revision"
+        not in json.loads((directory / "manifest.json").read_bytes())["embedding"]
+    )
     return directory
 
 
@@ -183,10 +175,10 @@ def test_cache_tracks_embedding_profile_only(
     assert json.loads(runner.invoke(app, command).stdout)["batches"] == 1
     assert not cache.exists()
     assert runner.invoke(app, [*command, "--live"]).exit_code == 0
+    monkeypatch.setenv("CWE_MCP_EMBEDDING_REVISION", "obsolete")
     monkeypatch.setenv("CWE_MCP_REASONING_MODEL", "Mac/different")
     assert json.loads(runner.invoke(app, command).stdout)["reused"]
     for key, value in [
-        ("REVISION", "r2"),
         ("MODEL", "Mac/other"),
         ("DIMENSIONS", "1024"),
     ]:
@@ -232,7 +224,6 @@ def test_local_classifier(
     for name, value in [
         ("CWE_MCP_INDEX_DIR", str(local_index.parent / "index")),
         ("CWE_MCP_EMBEDDING_MODEL", "Mac/other"),
-        ("CWE_MCP_EMBEDDING_REVISION", "r2"),
         ("CWE_MCP_EMBEDDING_MAX_INPUT_TOKENS", "120"),
         ("OMLX_API_KEY", ""),
         ("OMLX_BASE_URL", "https://api.openai.com/v1"),
@@ -338,37 +329,27 @@ def test_failure_is_private_and_not_an_abstention(
     assert "private" not in (str(error.value) + caplog.text).lower()
 
 
-@pytest.mark.parametrize(
-    ("setting", "value", "calls"),
-    [
-        ("REASONING_MAX_USD", "0.001", 0),
-        ("EMBEDDING_MAX_USD", "0.000001", 0),
-        ("REASONING_MAX_INPUT_TOKENS", "100", 1),
-    ],
-)
 def test_limits_block_transmission(
     collection: Collection,
     provider: Provider,
     monkeypatch: pytest.MonkeyPatch,
-    setting: str,
-    value: str,
-    calls: int,
 ) -> None:
-    monkeypatch.setenv("CWE_MCP_" + setting, value)
+    monkeypatch.setenv("CWE_MCP_REASONING_MAX_INPUT_TOKENS", "100")
     with pytest.raises(ClassificationError, match="limit_reached"):
         asyncio.run(Classifier(collection).classify(REPORT))
-    assert len(provider.calls) == calls
+    assert len(provider.calls) == 1
 
 
-def test_unknown_usage_keeps_reservation(
+def test_retry_ignores_obsolete_spending_limit(
     collection: Collection, provider: Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("CWE_MCP_REASONING_RETRIES", "1")
     monkeypatch.setenv("CWE_MCP_REASONING_MAX_REQUESTS", "2")
+    monkeypatch.setenv("CWE_MCP_REASONING_MAX_USD", "0.000001")
     provider.statuses = [200, 503]
-    with pytest.raises(ClassificationError, match="limit_reached"):
-        asyncio.run(Classifier(collection).classify(REPORT))
-    assert len(provider.calls) == 2
+    result = asyncio.run(Classifier(collection).classify(REPORT))
+    assert isinstance(result, Answer) and result.ranked[0].name == "Second"
+    assert len(provider.calls) == 3
 
 
 def test_concurrency_deadline_and_cancellation(

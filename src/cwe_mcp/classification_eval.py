@@ -18,6 +18,7 @@ from .classification import ClassificationError, Report
 from .classifier import grounded_input, retrieve
 from .evaluation import DatasetError, Split, assess_dataset
 from .provider import Provider
+from .retrieval_eval import EvaluationEmbeddings
 from .scoring import (
     Attempt,
     Collection,
@@ -31,6 +32,8 @@ from .scoring import (
 )
 from .search import Query
 
+type Dollars = Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=6)]
+
 
 class EvaluationSettings(BaseSettings):
     """Both arms use the same reasoning configuration. Previews allow missing prices."""
@@ -43,9 +46,9 @@ class EvaluationSettings(BaseSettings):
         Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")] | None
     ) = None
     pricing_date: date | None = None
-    input_usd_per_million: reasoning.Dollars | None = None
-    output_usd_per_million: reasoning.Dollars | None = None
-    max_usd: reasoning.Dollars | None = None
+    input_usd_per_million: Dollars | None = None
+    output_usd_per_million: Dollars | None = None
+    max_usd: Dollars | None = None
     max_requests: int | None = Field(default=None, gt=0, le=30000)
     max_input_tokens: int = Field(default=4096, gt=0, le=1000000)
     max_output_tokens: int = Field(default=2048, ge=16, le=100000)
@@ -78,7 +81,7 @@ async def collect(
         settings = EvaluationSettings()
     except ValidationError:
         raise DatasetError("Invalid CWE_MCP_BASELINE_ settings.") from None
-    embedding = embeddings.Settings.read() if hybrid else None
+    embedding = EvaluationEmbeddings.read() if hybrid else None
     if hybrid and "max_input_tokens" not in settings.model_fields_set:
         settings.max_input_tokens = 32768
     metadata, assessments = assess_dataset(directory, catalog)
@@ -154,7 +157,10 @@ async def collect(
     try:
         reasoner = reasoning.Reasoner(
             reasoning.Settings.model_validate(
-                {**settings.model_dump(), "concurrency": 1}
+                {
+                    **settings.model_dump(include=set(reasoning.Settings.model_fields)),
+                    "concurrency": 1,
+                }
             )
         )
     except ClassificationError:
@@ -185,7 +191,11 @@ async def collect(
     )
     started = monotonic()
     predictions: list[Prediction] = []
-    session = embeddings.session(embedding) if embedding else nullcontext(None)
+    session = (
+        embeddings.session(embedding, token_limit=embedding.token_limit)
+        if embedding
+        else nullcontext(None)
+    )
     try:
         async with session as provider:
             with output.open("x", encoding="utf-8") as stream:
@@ -199,6 +209,7 @@ async def collect(
                             provider,
                             pool,
                             summary,
+                            reserve,
                         )
                 except TimeoutError:
                     summary.stop_reason = "duration"
@@ -208,22 +219,21 @@ async def collect(
                 finally:
                     summary.requests = len(reasoner.attempts)
                     summary.elapsed_ms = round((monotonic() - started) * 1000)
-                    summary.estimated_usd = reasoner.estimated_usd
-                    if provider and pool:
+                    if provider and pool and embedding:
                         summary.embedding = EmbeddingRun(
                             settings=provider.settings.model_dump(mode="json"),
                             catalog_sha256=pool.manifest.catalog_sha256,
                             checksums=pool.manifest.checksums,
                             requests=provider.requests,
                             tokens=provider.tokens,
-                            estimated_usd=provider.estimated_usd,
+                            estimated_usd=embedding.cost(provider),
                             latency_ms=sum(
                                 p.embedding.latency_ms
                                 for p in predictions
                                 if p.embedding
                             ),
                         )
-                        summary.estimated_usd += provider.estimated_usd
+                        summary.estimated_usd += summary.embedding.estimated_usd
                     run.predictions = tuple(predictions)
                     run.collection = summary
                     stream.write(run.model_dump_json(indent=2) + "\n")
@@ -246,6 +256,7 @@ async def _collect(
     provider: embeddings.Session | None,
     pool: index.Collection | None,
     summary: Collection,
+    reserve: Decimal,
 ) -> None:
     for cid, report in inputs.items():
         for repetition in range(1, repetitions + 1):
@@ -255,14 +266,21 @@ async def _collect(
             raw = None
             outcome: Outcome = "provider_failure"
             try:
-                reasoner.check_budget()
+                # Failed attempts without usage consume the full allowance, including retries.
+                remaining = int((summary.max_usd - summary.estimated_usd) // reserve)
+                reasoner.settings.max_requests = min(
+                    summary.max_requests, before + remaining
+                )
+                reasoner.check_limits()
                 if provider and pool:
                     outcome = "retrieval_failure"
                     start = monotonic()
+                    prices = provider.settings
+                    assert isinstance(prices, EvaluationEmbeddings)
                     requests, tokens, cost = (
                         provider.requests,
                         provider.tokens,
-                        provider.estimated_usd,
+                        prices.cost(provider),
                     )
                     try:
                         candidates = await retrieve(pool, provider, report)
@@ -270,7 +288,7 @@ async def _collect(
                         usage = EmbeddingUsage(
                             requests=provider.requests - requests,
                             tokens=provider.tokens - tokens,
-                            estimated_usd=provider.estimated_usd - cost,
+                            estimated_usd=prices.cost(provider) - cost,
                             latency_ms=round((monotonic() - start) * 1000),
                         )
                     if not candidates:
@@ -310,10 +328,21 @@ async def _collect(
                     attempts = tuple(
                         Attempt(
                             **asdict(item),
+                            estimated_usd=(
+                                (
+                                    item.input_tokens * summary.input_usd_per_million
+                                    + item.output_tokens
+                                    * summary.output_usd_per_million
+                                )
+                                / 1_000_000
+                                if item.input_tokens and item.output_tokens
+                                else reserve
+                            ),
                             outcome=outcome if item is sent[-1] else "provider_failure",
                         )
                         for item in sent
                     )
+                    summary.estimated_usd += sum(a.estimated_usd for a in attempts)
                     predictions.append(
                         Prediction(
                             case_id=cid,
@@ -326,7 +355,12 @@ async def _collect(
                             embedding=usage,
                         )
                     )
-            if reasoner.stop_reason:
+            if (
+                reasoner.stop_reason == "requests"
+                and len(reasoner.attempts) < summary.max_requests
+            ):
+                summary.stop_reason = "budget"
+            elif reasoner.stop_reason:
                 summary.stop_reason = reasoner.stop_reason
             if summary.stop_reason != "complete":
                 return

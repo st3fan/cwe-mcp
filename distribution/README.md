@@ -67,32 +67,55 @@ package visibility or deploy the image.
 The [Compose example](../compose.yaml) defaults to `ghcr.io/st3fan/cwe-mcp:latest`.
 It also accepts a local build or a full GHCR reference via `CWE_MCP_IMAGE`.
 Until a stable release includes startup indexing, select the matching `develop`
-image or build locally. **Before upgrading from 0.1.0**, save your old image
-digest, Compose files and volume names. Choose one migration path:
+image or build locally. **Before upgrading**, save your old image digest,
+Compose files, volume names and model versions. Runtime pricing dates, prices
+and USD ceilings are removed for both providers; old settings no longer cap
+use. Set monetary limits at the provider where available.
 
-- For OpenAI or a fresh oMLX installation, add a persistent volume at `/index`
-  and [opt in to initialization or prebuild](../ABOUT.md#catalog-index-cache).
-  The new image no longer includes OpenAI vectors. Without a matching index
-  and with initialization disabled, the server exits without making calls.
-- To reuse a compatible oMLX volume without rebuilding, retain the old Compose
+`CWE_MCP_INDEX_ON_STARTUP` is removed, with no replacement switch. Even an old
+`false` value does not prevent automatic builds: a cache miss sends public
+catalog text to the provider and can incur charges. Enabled model checks now
+run once per model pair, not every launch. Already checked warm restarts work
+offline; failed or interrupted attempts block both probes and builds before
+API calls. Prebuilt read-only deployments should disable probes unless that
+pair has already passed checks in the same cache.
+
+Choose the applicable migration path:
+
+- From 0.1.0 with OpenAI or a fresh oMLX installation, add a persistent volume
+  at `/index` and [allow automatic creation or prebuild](../ABOUT.md#catalog-index-cache).
+  The new image no longer includes OpenAI vectors. A missing index on a
+  read-only mount fails before calling either API.
+- OpenAI profile cache keys are unchanged. oMLX no longer uses
+  `CWE_MCP_EMBEDDING_REVISION`; leftover values are ignored. An old
+  revision-keyed directory stays untouched. The new key can require one build,
+  protected by the same persistent restart guard. Changing the old revision
+  value cannot select a new cache or bypass a blocked attempt.
+- For a compatible fixed-path volume, retain the old Compose
   files, project name, read-only `omlx-index:/index:ro` mount, provider settings
-  and `CWE_MCP_INDEX_DIR=/index/5.1`. Leave startup builds disabled. This exact
-  path overrides cache selection. With `docker run`, mount the actual old volume
-  at `/index:ro` and set the same variable. To switch to automatic profile
-  selection, unset the exact path and start with a fresh cache volume.
+  and `CWE_MCP_INDEX_DIR=/index/5.1`, with model probes disabled. This exact
+  path overrides cache selection. A revision-bound or otherwise incompatible
+  index is rejected, not overwritten: preserve it for rollback, then manually
+  prebuild into a fresh directory or unset the exact path and use a fresh cache
+  volume. With `docker run`, select the actual volume and path explicitly.
+
+For blocked or unrecoverable caches, follow the [manual reset instructions](../ABOUT.md#recover-a-failed-build).
+Stop the service first and remove only its dedicated index volume, never all
+Compose volumes. This loses all cached indexes and checks there; the next
+start calls the provider again.
 
 For deployments, record the known-good image digest and use
 `ghcr.io/st3fan/cwe-mcp@sha256:…` with the full digest. To upgrade, set the new
 reference, run `docker compose pull` and `docker compose up -d --wait`, then
 repeat the [authenticated lookup](../ABOUT.md#run-with-docker). To roll back,
-restore the previous reference, Compose files, volume and model revision and
+restore the previous reference, Compose files, volume and model versions and
 repeat. With `docker run`, pull the chosen digest, stop the old container and
 recreate it with the old settings. Do not remove volumes needed for rollback.
 
 ## Before announcing a public image
 
 1. Check the GHCR package visibility. If private, obtain separate approval
-   before changing it. Check dated prices, the data pin and notices.
+   before changing it. Check provider charges, the data pin and notices.
 2. On Linux x86_64 with no registry credentials, run `docker buildx imagetools
    inspect "$CWE_MCP_IMAGE"`. Compare the manifest digest with the one recorded
    by CI and confirm `docker pull --platform linux/amd64 "$CWE_MCP_IMAGE"` works

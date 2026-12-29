@@ -17,11 +17,13 @@ token distinct from your provider key. These examples target `develop` with
 startup indexing. For v0.1.0, use the [previous setup](https://github.com/st3fan/cwe-mcp/tree/49b1a61caf9c39bf39ff2b383045abc9acc1cd87#docker-compose)
 with the `0.1.0` tag.
 
-Both examples send the public CWE catalog to your provider on the first start.
-Keep the volume to [reuse the index](ABOUT.md#catalog-index-cache). They also
-[test both models](ABOUT.md#startup-diagnostics) on **every start**. These two
-requests can incur charges. Set `CWE_MCP_CHECK_MODELS_ON_STARTUP=false` for
-offline restarts with a cached index.
+Both examples automatically send the public CWE catalog to your provider when
+the index is missing; there is no build switch. Keep the volume to
+[reuse the index](ABOUT.md#catalog-index-cache). Enabled
+[model checks](ABOUT.md#startup-diagnostics) run once per model pair. Already
+checked warm restarts are offline; failed or interrupted startup attempts block
+further automatic calls until [manual recovery](ABOUT.md#recover-a-failed-build).
+Provider charges can apply. Neither provider uses runtime USD settings or caps.
 
 By default, the server [keeps classification results in memory](ABOUT.md#classification-result-cache)
 for identical reports. Explanations may repeat sensitive details. To opt out,
@@ -29,8 +31,8 @@ add `- CWE_MCP_CLASSIFICATION_CACHE_ENABLED=false` under `environment`.
 
 ### OpenAI
 
-Set `OPENAI_API_KEY` in your environment. The first build (47 requests, $0.01
-estimated budget), classification and semantic or hybrid searches can
+Set `OPENAI_API_KEY` in your environment. The first build (47 requests),
+classification and semantic or hybrid searches can
 [incur charges](ABOUT.md#external-processing-and-cost).
 
 ```yaml
@@ -42,7 +44,6 @@ services:
     environment:
       - OPENAI_API_KEY
       - CWE_MCP_BEARER_TOKEN
-      - CWE_MCP_INDEX_ON_STARTUP=true
       - CWE_MCP_CHECK_MODELS_ON_STARTUP=true
     volumes:
       - cwe-index:/index
@@ -81,8 +82,6 @@ services:
       - OMLX_API_KEY
       - CWE_MCP_REASONING_MODEL=Qwen3.8-27B-oQ4e-mtp
       - CWE_MCP_EMBEDDING_MODEL=Qwen3-Embedding-0.6B-8bit
-      - CWE_MCP_EMBEDDING_REVISION=qwen3-06b-8bit-r1
-      - CWE_MCP_INDEX_ON_STARTUP=true
       - CWE_MCP_CHECK_MODELS_ON_STARTUP=true
     volumes:
       - cwe-index:/index
@@ -99,8 +98,8 @@ volumes:
 docker compose up -d --wait
 ```
 
-If the embedding weights change, [update the revision](ABOUT.md#run-with-omlx)
-to build a fresh index on the next start.
+If the embedding weights change, use a new model ID or
+[manually reset the index](ABOUT.md#recover-a-failed-build).
 
 ### Connect your MCP client
 

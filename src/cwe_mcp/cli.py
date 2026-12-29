@@ -138,7 +138,6 @@ def _serve_setting_error(exc: ValidationError) -> str:
         "tool_concurrency": "TOOL_CONCURRENCY: expected an integer from 1 to 128",
         "classification_cache_enabled": "CLASSIFICATION_CACHE_ENABLED: expected true or false",
         "check_models_on_startup": "CHECK_MODELS_ON_STARTUP: expected true or false",
-        "index_on_startup": "INDEX_ON_STARTUP: expected true or false",
     }
     if not isinstance(field, str) or field not in hints:
         return "Invalid MCP server settings."
@@ -154,7 +153,7 @@ def _serve_setting_error(exc: ValidationError) -> str:
 
 @app.command()
 def serve() -> None:
-    """Run MCP over stdio or authenticated Streamable HTTP."""
+    """Run MCP. A missing index sends the public catalog to the provider on startup."""
     build = Path(__file__).with_name("build.txt")
     revision, release = "", ""
     if build.is_file():
@@ -181,17 +180,14 @@ def serve() -> None:
     from .classification import ClassificationError
     from .classifier import Classifier
     from .embeddings import Settings as EmbeddingSettings
-    from .embeddings import build as build_embeddings
-    from .embeddings import check_previous_build
-    from .index import Collection, SearchError
+    from .index import SearchError
 
     try:
         from .server import run_stdio, tools, validate_startup
-        from .startup import check_models, log_settings
+        from .startup import log_settings, prepare_index
 
         profile = EmbeddingSettings.read()
         limits, reasoning = validate_startup(profile)
-        index = IndexSettings()
         http = web = None
         if transport == "http":
             from .server_http import HTTPSettings, run_http
@@ -199,54 +195,16 @@ def serve() -> None:
 
             http = HTTPSettings.model_validate({})
             web = WebSettings()
-        log_settings(profile, reasoning, limits, index.index_on_startup, http, web)
+        log_settings(profile, reasoning, limits, http, web)
         corpus, directory = _index_paths(RELEASE.version)
-
-        def read_index(reused: bool) -> Collection:
-            try:
-                collection = Collection.read(
-                    corpus, directory, require_vectors=True, profile=profile
-                )
-            except SearchError:
-                raise SearchError(
-                    "Cannot verify hybrid collection. Restore a matching index or use a fresh volume."
-                ) from None
-            typer.echo(
-                f"INFO Verified CWE {collection.catalog.version} hybrid index: "
-                f"{'reused' if reused else 'built'}, {collection.manifest.documents} entries",
-                err=True,
+        collection = asyncio.run(
+            prepare_index(
+                corpus,
+                directory,
+                profile,
+                reasoning if limits.check_models_on_startup else None,
             )
-            return collection
-
-        collection = read_index(reused=True) if directory.exists() else None
-        reference = None
-        passed = True
-        if limits.check_models_on_startup:
-            passed, reference = asyncio.run(
-                check_models(profile, reasoning, collection or corpus)
-            )
-            if not passed:
-                typer.echo("ERROR Startup failed: model checks did not pass", err=True)
-        else:
-            typer.echo("INFO Model checks skipped (disabled)", err=True)
-        if collection is None:
-            typer.echo("INFO Checking hybrid index build status", err=True)
-            check_previous_build(directory)
-        if not passed:
-            raise typer.Exit(1)
-        if collection is None:
-            if not index.index_on_startup:
-                raise SearchError(
-                    "Missing hybrid index. Mount a verified index, run index build "
-                    "--version 5.1 --mode hybrid --live, or set CWE_MCP_INDEX_ON_STARTUP=true "
-                    "with a persistent cache (provider charges may apply)."
-                )
-            result = asyncio.run(
-                build_embeddings(
-                    corpus, directory, live=True, startup=True, reference=reference
-                )
-            )
-            collection = read_index(reused=bool(result["reused"]))
+        )
         classifier = Classifier(
             collection, cache_enabled=limits.classification_cache_enabled
         )
@@ -260,9 +218,7 @@ def serve() -> None:
         typer.echo("Cannot verify the local CWE catalog.", err=True)
         raise typer.Exit(1) from None
     except ClassificationError as exc:
-        typer.echo(
-            f"{exc.code}: check embedding and reasoning settings and budgets.", err=True
-        )
+        typer.echo(f"{exc.code}: check embedding and reasoning settings.", err=True)
         raise typer.Exit(1) from None
     except SearchError as exc:
         typer.echo(f"ERROR {exc}", err=True)
@@ -282,7 +238,6 @@ class IndexSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CWE_MCP_")
     index_dir: Path | None = None
     index_cache_dir: Path | None = None
-    index_on_startup: bool = False
 
 
 def _index_paths(version: str, *, keyword: bool = False) -> tuple[Corpus, Path]:
