@@ -240,6 +240,33 @@ then mount that same volume at `/index:ro` for grounded runs and MCP checks
 with model probes disabled. A read-only cache miss fails before provider calls.
 Do not count indexing against evaluation query budgets.
 
+## Compare oMLX classification models without search
+
+After [building the catalog](#build-once-then-look-up-entries-offline), preview
+the benchmark from the repository root. Replace the examples with exact model
+IDs from your server or gateway. No index, embedding model or MCP server is needed.
+
+```sh
+uv run scripts/benchmark_classification.py \
+  MacBookPro/Qwen3.5-9B-MLX-8bit MacBookPro/Qwen3.8-27B-oQ4e-fp16-mtp
+```
+
+To run it, set `OMLX_BASE_URL` and `OMLX_API_KEY` as in the
+[oMLX setup](ABOUT.md#run-with-omlx) and add `--live` after the script name.
+The script always selects oMLX. It finishes one model before starting the next.
+Each model gets one separate warmup report (180-second timeout), then ten
+synthetic reports with the same ten fixed CWE candidates per case across models.
+Measured calls use the normal classification limits. A failed warmup skips that
+model. Any failure gives a nonzero exit after the comparison.
+
+Timing covers the MCP classifier's evidence formatting, gateway round trip and
+mapping validation. The median and nearest-rank p95 include validated answers
+and abstentions only. With ten or fewer successes, p95 is the slowest success.
+Token totals include all measured attempts, even failed ones. `?` means unknown
+usage and `+?` marks partial totals. Warmup contributes to neither statistic.
+The gateway may cache prompts between runs. These scenarios compare performance
+and show ranked IDs, without scoring accuracy or using the formal evaluation set.
+
 ## Test the web interface offline
 
 Run `uv run --locked pytest tests/test_server.py` to exercise HTTP with the

@@ -9,8 +9,15 @@ from hashlib import sha256
 from pydantic import ValidationError
 
 from . import embeddings
-from .catalog import Weakness
-from .classification import ClassificationError, NoCandidates, Report, Result
+from .catalog import Catalog, Weakness
+from .classification import (
+    Abstention,
+    Answer,
+    ClassificationError,
+    NoCandidates,
+    Report,
+    Result,
+)
 from .index import Collection, SearchError
 from .reasoning import Reasoner, Settings
 from .search import Query, rank
@@ -33,11 +40,11 @@ async def retrieve(
 
 
 def grounded_input(
-    collection: Collection, report: Report, candidates: tuple[int, ...]
+    catalog: Catalog, report: Report, candidates: tuple[int, ...]
 ) -> str:
     evidence = []
     for number in candidates:
-        entry = collection.catalog.entries[number]
+        entry = catalog.entries[number]
         assert isinstance(entry, Weakness)
         item = entry.model_dump(
             include={"id", "name", "abstraction", "description", "mapping"}
@@ -53,6 +60,13 @@ def grounded_input(
         ensure_ascii=False,
         separators=(",", ":"),
     )
+
+
+async def classify_candidates(
+    reasoner: Reasoner, catalog: Catalog, report: Report, candidates: tuple[int, ...]
+) -> Answer | Abstention:
+    proposal = await reasoner.decide(grounded_input(catalog, report, candidates))
+    return proposal.validate_mapping(catalog, candidates)
 
 
 class Classifier:
@@ -102,11 +116,8 @@ class Classifier:
                         return NoCandidates(
                             catalog_version=self.collection.catalog.version
                         )
-                    proposal = await reasoner.decide(
-                        grounded_input(self.collection, report, candidates)
-                    )
-                    return proposal.validate_mapping(
-                        self.collection.catalog, candidates
+                    return await classify_candidates(
+                        reasoner, self.collection.catalog, report, candidates
                     )
             except TimeoutError, embeddings.EmbeddingLimit:
                 raise ClassificationError("limit_reached") from None

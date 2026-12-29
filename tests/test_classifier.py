@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 import httpx2
@@ -130,6 +131,68 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> Provider:
     fake = Provider()
     monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", fake.respond)
     return fake
+
+
+def test_classification_benchmark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from scripts import benchmark_classification as benchmark
+
+    catalog = parse_catalog(
+        (Path(__file__).parent / "fixtures/catalog.xml").read_bytes()
+    )
+    for case in (benchmark.WARMUP, *benchmark.CASES):
+        for number in case.candidates:
+            catalog.entries[number] = catalog.entries[2].model_copy(
+                update={"id": number}
+            )
+    _publish(tmp_path, catalog)
+    monkeypatch.setenv("CWE_MCP_CATALOG_DIR", str(tmp_path))
+    fake = Provider()
+    # The first model fails to load. Slow warmups and failed calls must not
+    # skew the latencies of the eight and ten successes on the next models.
+    durations = iter([100, 100, 100, 100, *range(1, 9), 100, *range(1, 11)])
+    clock = 0.0
+
+    async def respond(request: httpx2.Request) -> httpx2.Response:
+        nonlocal clock
+        clock += next(durations)
+        fake.output = json.dumps({"ranked": [], "missing_evidence": "Private prose"})
+        if len(fake.calls) == 2:
+            fake.output = json.dumps(ANSWER)  # Valid catalog ID outside the shortlist.
+        elif len(fake.calls) == 4:
+            fake.output = json.dumps(ANSWER).replace('"id": 2', '"id": 1004')
+        return await fake.respond(request)
+
+    fake.statuses = [503, 200, 200, 503]
+    monkeypatch.setattr(
+        httpx2.AsyncHTTPTransport, "handle_async_request", staticmethod(respond)
+    )
+    monkeypatch.setattr(benchmark, "monotonic", lambda: clock)
+    models = ["Mac/bad", "Mac/one", "Mac/two"]
+    monkeypatch.setattr(sys, "argv", ["benchmark", *models])
+    assert benchmark.main() == 0 and not fake.calls
+    capsys.readouterr()
+
+    monkeypatch.setenv("OMLX_BASE_URL", "https://private.example/v1")
+    monkeypatch.setenv("OMLX_API_KEY", "private-key")
+    monkeypatch.setattr(sys, "argv", ["benchmark", "--live", *models])
+    assert benchmark.main() == 1
+    assert all(str(r.url) == "https://private.example/v1/responses" for r in fake.calls)
+    bodies = [json.loads(r.content) for r in fake.calls]
+    expected = [models[0]] + [models[1]] * 11 + [models[2]] * 11
+    assert [b["model"] for b in bodies] == expected
+    assert [b["input"] for b in bodies[1:12]] == [b["input"] for b in bodies[12:]]
+    reports = [json.loads(b["input"][0]["content"]) for b in bodies[1:12]]
+    assert len({r["description"] for r in reports}) == 11
+    assert all(len({c["id"] for c in r["candidates"]}) == 10 for r in reports)
+    output = " ".join(capsys.readouterr().out.split())
+    assert "private" not in output.lower() and reports[0]["description"] not in output
+    assert "warmup failed" in output and "invalid_output" in output
+    assert "answered CWE-1004" in output
+    assert "4.500s 8.000s 1 7 2 1107/189+? Mac/one" in output
+    assert "5.500s 10.000s 0 10 0 1230/210 Mac/two" in output
 
 
 @pytest.fixture
