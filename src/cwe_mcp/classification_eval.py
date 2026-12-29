@@ -294,7 +294,7 @@ async def _collect(
                     if not candidates:
                         outcome = "no_candidates"
                         continue
-                    prompt = grounded_input(pool, report, candidates)
+                    prompt = grounded_input(pool.catalog, report, candidates)
                 else:
                     prompt = report.model_dump_json()
                 outcome = "provider_failure"
