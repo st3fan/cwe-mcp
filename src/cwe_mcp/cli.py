@@ -159,8 +159,10 @@ def serve() -> None:
     if build.is_file():
         revision, _, release = build.read_text().rstrip("\n").partition("\n")
     identity = f"package {version('cwe-mcp')}"
-    if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", release):
-        identity += f", release {release}"
+    if re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", release):
+        identity += f", release {release.removeprefix('v')}"
+    else:
+        release = ""
     if re.fullmatch(r"[0-9a-f]{40}", revision):
         identity += f", git {revision[:12]}"
     typer.echo(f"INFO Starting cwe-mcp ({identity})", err=True)
@@ -211,7 +213,7 @@ def serve() -> None:
         server = tools(classifier, limits)
         typer.echo("INFO Startup checks completed", err=True)
         if http is not None and web is not None:
-            run_http(server, classifier, http, web)
+            run_http(server, classifier, http, web, release)
         else:
             asyncio.run(run_stdio(server))
     except CatalogError:
