@@ -51,8 +51,11 @@ async def read_report(request: Request) -> Report:
 
 
 class WebPage:
-    def __init__(self, classifier: Classifier, settings: WebSettings) -> None:
+    def __init__(
+        self, classifier: Classifier, settings: WebSettings, release: str
+    ) -> None:
         self.access = AnonymousAccess(classifier, settings)
+        self.release = release
         templates = Environment(
             loader=FileSystemLoader(TEMPLATES),
             autoescape=True,
@@ -81,6 +84,7 @@ class WebPage:
                     destination=self.access.classifier.embedding.destination,
                     cache_enabled=self.access.classifier.cache_enabled,
                     version=self.access.classifier.collection.catalog.version,
+                    release=self.release,
                 )
             )
         else:

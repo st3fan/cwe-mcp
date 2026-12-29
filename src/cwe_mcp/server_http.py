@@ -67,9 +67,13 @@ class HTTPSettings(BaseSettings):
 
 
 def run_http(
-    server: FastMCP, classifier: Classifier, settings: HTTPSettings, web: WebSettings
+    server: FastMCP,
+    classifier: Classifier,
+    settings: HTTPSettings,
+    web: WebSettings,
+    release: str,
 ) -> None:
-    page = WebPage(classifier, web) if web.enabled else None
+    page = WebPage(classifier, web, release) if web.enabled else None
     token = settings.bearer_token.get_secret_value().encode()
     hosts = {host.lower() for host in settings.http_allowed_hosts}
     hosts |= {

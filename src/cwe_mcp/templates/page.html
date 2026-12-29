@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Find the right CWE · cwe-mcp</title>
+  <title>Find the right CWE · CWE MCP</title>
   <style nonce="{{ nonce }}">{% include 'page.css' %}</style>
 </head>
 <body>
@@ -19,7 +19,10 @@
             <circle cx="27" cy="6" r="3" fill="var(--cream)" stroke="none"/>
             <circle cx="27" cy="26" r="3" fill="var(--cream)" stroke="none"/>
             <circle cx="27" cy="16" r="4" fill="currentColor" stroke="none"/>
-          </svg>cwe-mcp
+          </svg>
+          <span>CWE MCP
+            <a href="https://github.com/st3fan/cwe-mcp/releases{% if release %}/tag/{{ release }}{% endif %}" target="_blank" rel="noreferrer">({{ 'v' ~ release.removeprefix('v') if release else 'develop' }})</a>
+          </span>
         </div>
         <a class="catalog" href="https://cwe.mitre.org/" target="_blank" rel="noreferrer">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6q-4-3-10-2v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15"/></svg>
@@ -42,7 +45,7 @@
         <button type="button" id="clear">Use example</button>
       </div>
       <div class="field">
-        <textarea id="description" rows="4" data-limit="{{ limit }}" spellcheck="false" aria-describedby="count notice error"
+        <textarea id="description" rows="3" data-limit="{{ limit }}" spellcheck="false" aria-describedby="count notice error"
           placeholder="What happened, and what should the application have prevented?"></textarea>
         <small id="count"></small>
       </div>
@@ -67,7 +70,7 @@
     </section>
     <footer class="row">
       <span>Check AI suggestions against MITRE’s guidance.</span>
-      <a href="https://github.com/st3fan/cwe-mcp" target="_blank" rel="noreferrer">cwe-mcp on GitHub <svg aria-hidden="true"><use href="#out"/></svg></a>
+      <a href="https://github.com/st3fan/cwe-mcp" target="_blank" rel="noreferrer">st3fan/cwe-mcp</a>
     </footer>
   </main>
   <script nonce="{{ nonce }}">{% include 'page.js' %}</script>

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import subprocess
 import time
 from collections.abc import Iterator
@@ -211,6 +212,17 @@ async def check_web(
             and destination in page.text
             and "private-" not in page.text
         )
+        tag = os.getenv("GITHUB_REF_NAME", "")
+        if os.getenv("GITHUB_EVENT_NAME") == "release" and re.fullmatch(
+            r"v?[0-9]+\.[0-9]+\.[0-9]+", tag
+        ):
+            assert (
+                f'"https://github.com/st3fan/cwe-mcp/releases/tag/{tag}"' in page.text
+            )
+            assert f"(v{tag.removeprefix('v')})" in page.text
+        elif os.getenv("GITHUB_EVENT_NAME") in {"push", "pull_request"}:
+            assert '"https://github.com/st3fan/cwe-mcp/releases"' in page.text
+            assert "(develop)" in page.text
         for auth in ({}, {"Authorization": "Bearer wrong"}):
             assert (await http.get("/healthz", headers=auth)).status_code == 401
             assert (await http.post("/mcp", headers=auth)).status_code == 401

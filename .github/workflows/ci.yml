@@ -64,7 +64,7 @@ jobs:
         run: |
           release=''
           if [[ "$GITHUB_EVENT_NAME" == release && "$GITHUB_REF_NAME" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            release="${GITHUB_REF_NAME#v}"
+            release="$GITHUB_REF_NAME"
           fi
           docker build --build-arg REVISION="$(git rev-parse HEAD)" --build-arg RELEASE="$release" -t cwe-mcp:test .
       - run: uv run --locked python distribution/check_image.py
