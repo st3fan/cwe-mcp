@@ -35,14 +35,7 @@ def environment(tmp_path: Path) -> dict[str, str]:
         "CWE_MCP_CATALOG_DIR": str(tmp_path),
         "CWE_MCP_INDEX_DIR": str(tmp_path / "hybrid"),
         "OPENAI_API_KEY": "private-fake-key",
-        "CWE_MCP_EMBEDDING_PRICING_DATE": "2026-12-26",
-        "CWE_MCP_EMBEDDING_USD_PER_MILLION": "1",
-        "CWE_MCP_EMBEDDING_MAX_USD": "0.01",
         "CWE_MCP_REASONING_MODEL": "gpt-5.4",
-        "CWE_MCP_REASONING_PRICING_DATE": "2026-12-26",
-        "CWE_MCP_REASONING_INPUT_USD_PER_MILLION": "1",
-        "CWE_MCP_REASONING_OUTPUT_USD_PER_MILLION": "3",
-        "CWE_MCP_REASONING_MAX_USD": "0.05",
     }
 
 
@@ -293,13 +286,13 @@ def test_startup_model_checks(
         assert logs.splitlines()[-1].startswith("ERROR Startup failed: model checks")
 
 
-def test_startup_checks_before_build_and_after_failure(
-    tmp_path: Path, environment: dict[str, str]
+@pytest.mark.parametrize("failure", ["", "probe", "build"])
+def test_startup_does_not_repeat_calls(
+    tmp_path: Path, environment: dict[str, str], failure: str
 ) -> None:
     cache = tmp_path / "cache"
     environment.update(
         CWE_MCP_INDEX_DIR=str(cache / "new"),
-        CWE_MCP_INDEX_ON_STARTUP="true",
         CWE_MCP_CHECK_MODELS_ON_STARTUP="true",
     )
     calls = tmp_path / "calls"
@@ -315,30 +308,32 @@ def test_startup_checks_before_build_and_after_failure(
             text=True,
             timeout=20,
         )
-        assert result.returncode == 1 and not result.stdout
+        assert result.returncode == int(bool(failure)) and not result.stdout, (
+            result.stderr
+        )
         assert "private" not in result.stderr and "Traceback" not in result.stderr
         return result.stderr
 
     probes = ["embedding", "reasoning"]
-    assert "Reasoning check: HTTP 404" in start(TEST_REASONING="404")
-    assert calls.read_text().splitlines() == probes and not cache.exists()
-    failed = start(TEST_BUILD="503")
-    assert calls.read_text().splitlines() == [*probes, "embedding"]
-    assert "Index build failed: HTTP 503 during embedding batch 1/1" in failed
-    assert all(b"private" not in p.read_bytes() for p in cache.iterdir())
-    for failure in ("", "401"):
-        logs = start(TEST_EMBEDDING=failure)
+    if failure == "probe":
+        assert "Reasoning check: HTTP 404" in start(TEST_REASONING="404")
         assert calls.read_text().splitlines() == probes
-        assert ("Embedding check: HTTP 401" in logs) == bool(failure)
-        assert logs.index("Reasoning check: OK") < logs.index(
-            "Previous index build failed: HTTP 503 during embedding batch 1/1"
-        )
-        assert "No build attempted" in logs
-        assert (
-            "docker compose run --rm cwe-mcp index build --version 5.1 --mode hybrid --live"
-            in logs
-        )
-    assert "HTTP 503" in start(CWE_MCP_CHECK_MODELS_ON_STARTUP="false")
+    else:
+        logs = start(TEST_BUILD="503" if failure else "")
+        assert calls.read_text().splitlines() == [*probes, "embedding"]
+        if failure:
+            assert "HTTP 503 during embedding batch 1/1" in logs
+    logs = start(CWE_MCP_INDEX_ON_STARTUP="false", CWE_MCP_EMBEDDING_REVISION="stale")
+    assert not calls.exists()
+    if failure:
+        assert "index volume" in logs
+        if failure == "build":
+            assert "HTTP 503 during embedding batch 1/1" in logs
+        return
+    assert "reused" in logs
+    assert "reused" in start(CWE_MCP_REASONING_MODEL="gpt-5.4-mini")
+    assert calls.read_text().splitlines() == probes
+    assert "reused" in start()
     assert not calls.exists()
 
 
@@ -363,17 +358,14 @@ def test_startup_redacts_credential_in_model_id(
 def test_stdio_rejects_oversize_and_corruption(
     tmp_path: Path, environment: dict[str, str]
 ) -> None:
-    for error in ("limit_reached", "message size", "collection", "catalog"):
-        settings = environment.copy()
-        if error == "limit_reached":
-            settings["CWE_MCP_REASONING_MAX_USD"] = "0.001"
+    for error in ("message size", "collection", "catalog"):
         if error == "collection":
             (tmp_path / "hybrid/vectors.f32").unlink()
         if error == "catalog":
             (tmp_path / "5.1/entries.jsonl").write_text("private-text")
         result = subprocess.run(
             [CLI, "serve"],
-            env=settings,
+            env=environment,
             check=False,
             input="private-text" * 6000,
             capture_output=True,
@@ -478,7 +470,6 @@ def test_http_rejects_invalid_settings(
     environment.update(
         CWE_MCP_TRANSPORT="http",
         CWE_MCP_WEB_ENABLED="true",
-        CWE_MCP_INDEX_ON_STARTUP="true",
         CWE_MCP_INDEX_DIR=str(tmp_path / "cold"),
     )
     key = f"CWE_MCP_{name}"

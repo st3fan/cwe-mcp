@@ -14,8 +14,8 @@ The published Linux x86_64 (`linux/amd64`) image includes CWE 5.1 and a
 keyword index. On ARM64 hosts, use AMD64 emulation with `docker run --platform
 linux/amd64` or [configure Compose](README.md#docker-compose).
 
-**The examples opt in to building catalog embeddings on first start.** This
-sends public catalog text to your provider and can incur charges. Keep the
+**`serve` automatically builds missing catalog embeddings, with no switch.**
+This sends public catalog text to your provider and can incur charges. Keep the
 [cache volume](#catalog-index-cache) across upgrades. For v0.1.0, see
 [migration and rollback](distribution/README.md#updates-and-rollback).
 
@@ -40,7 +40,7 @@ the command line. Choose **one** launch method:
 
 ```sh
 docker run --rm --read-only -p 127.0.0.1:8000:8000 \
-  -v cwe-index:/index -e CWE_MCP_INDEX_ON_STARTUP=true \
+  -v cwe-index:/index \
   -e OPENAI_API_KEY -e CWE_MCP_BEARER_TOKEN "$CWE_MCP_IMAGE"
 ```
 
@@ -103,25 +103,28 @@ version alone may be `0.0.0` on development builds. `serve` writes these
 messages to stderr, keeping stdout available for MCP. Use non-sensitive model
 names: operators with log access can see them, including gateway prefixes.
 
-**`CWE_MCP_CHECK_MODELS_ON_STARTUP=true` sends two small inference requests
-on every start**, even with a cached index. The README examples enable it.
+**`CWE_MCP_CHECK_MODELS_ON_STARTUP=true` checks both models once per model
+pair**, even if the index was prebuilt. The README examples enable it.
 The app and repository Compose files default to `false`. To enable it in an
 existing deployment, pass the variable to the container and recreate it.
-No index rebuild is required. Provider charges and cold model load times
-apply. An automatic container restart can repeat those charges.
+No index rebuild is required for a reasoning-model change, but the new pair
+needs checking. Provider charges and cold model load times apply. A successful
+check is persisted in the cache: unchanged warm restarts work offline and do
+not test current provider availability.
 
-After validating the settings and catalog, `serve` tests both models **before
-building a missing index**, even when a previous attempt blocks the build.
-Failed checks stop startup without starting a build or changing its history.
-Successful checks do not automatically retry a blocked build. A restart loop
-can therefore keep sending model checks while the index still needs attention.
+After local validation, `serve` locks the cache and records an attempt before
+the first automatic API call, including probes. Failed or interrupted attempts
+block subsequent starts **before either API is called**. Completed work is
+reused; restarting never turns a failed check into a successful one. A missing
+index on read-only storage, or an inability to persist a new attempt, also fails
+before calls. See [manual recovery](#recover-a-failed-build).
 
 `serve` checks a fixed embedding query against the configured dimensions.
 On oMLX it compares a public reference row with the cached index or the first
 batch of a new build. The reasoning check sends a synthetic report with no
 candidates to the Responses API and validates the structured reply.
 The checks test compatibility, not classification
-accuracy. They use the normal request and cost limits, without retries,
+accuracy. They use the normal request and time limits, without retries,
 and share `CWE_MCP_REASONING_MAX_SECONDS` (default 60 seconds).
 
 ```text
@@ -132,39 +135,39 @@ ERROR Startup failed: model checks did not pass
 
 Check the failing model ID, gateway prefix and API route for a 404. For a
 timeout, compare the model load time with the logged timeout and deadline.
-Both checks must pass before the service starts, including local lookups.
+When checks are enabled, both must pass before serving, including local lookups.
 If the first check exhausts the deadline, the log marks the second as skipped.
-Disable the checks for offline restarts. Health checks never repeat them.
+Disable probes when prebuilding for read-only startup unless that model pair
+has already passed checks in the same cache. Health checks never repeat them.
 
 ## Catalog index cache
 
-`CWE_MCP_INDEX_ON_STARTUP` defaults to `false` in the application. The Compose
-examples enable it. On a miss, `serve` verifies the catalog and configuration,
-locks the destination and stages the build as UID 10001. Only a complete,
-verified index becomes visible. Use trusted local storage with file locking
+On a cache miss, `serve` automatically builds for the configured provider,
+over HTTP or stdio, including source installs. There is no startup build
+switch. It verifies the catalog and configuration, applies the restart guard,
+locks the destination and stages the build (as UID 10001 in the image). Only a
+complete, verified index becomes visible. Use trusted local storage with file locking
 and atomic rename. The root filesystem stays read-only. Never share this
 volume with untrusted writers or a simulated provider.
 
 The image sets `CWE_MCP_INDEX_CACHE_DIR=/index`. Each catalog digest, index
-format, preprocessing and library version, provider, embedding model, revision
+format, preprocessing and library version, provider, embedding model
 and dimension combination gets its own directory. A changed profile can cost
 another build. Switching back reuses the old index. Changing only the reasoning
 model or rotating credentials does not trigger a build. `docker compose down`
-keeps the volume; `down -v` deletes it. Docker run and Compose create different
+keeps the volume. Docker run and Compose create different
 volume names unless you explicitly select the same one.
 
-With the repository Compose files, preview without inference or writes to the
-index, even when startup builds are enabled:
+With the repository Compose files, preview without inference or index writes:
 
 ```sh
 docker compose run --rm cwe-mcp index build --version 5.1 --mode hybrid
 ```
 
-CWE 5.1 has 1,479 public rows. OpenAI takes 47 batches (under $0.009 reserved at
-the [example rate](#external-processing-and-cost)); the oMLX example takes 48.
-The image sets `CWE_MCP_BUILD_MAX_REQUESTS=64`, `CWE_MCP_BUILD_MAX_SECONDS=300`
-and, for OpenAI, `CWE_MCP_BUILD_MAX_USD=0.01`. These estimates are independent
-of query limits. Check your prices. Startup never retries provider requests.
+CWE 5.1 has 1,479 public rows. OpenAI takes 47 batches; the oMLX example takes 48.
+The image sets `CWE_MCP_BUILD_MAX_REQUESTS=64` and `CWE_MCP_BUILD_MAX_SECONDS=300`
+independently of query limits. There are no runtime dollar limits on either
+provider. Startup never retries provider requests.
 Allow time for the first build before connecting. Docker gives startup seven
 minutes; extend the health check start period for longer builds or model checks.
 
@@ -174,20 +177,21 @@ with permission to contact the provider, then mount the cache read-only:
 ```sh
 CWE_MCP_INDEX_ACCESS=rw docker compose run --rm cwe-mcp \
   index build --version 5.1 --mode hybrid --live
-export CWE_MCP_INDEX_ON_STARTUP=false CWE_MCP_INDEX_ACCESS=ro
+export CWE_MCP_INDEX_ACCESS=ro
 export CWE_MCP_CHECK_MODELS_ON_STARTUP=false
 docker compose up -d --wait
 ```
 
-In the standalone examples disable both flags and add `:ro` to the mount after the
-build. Without opt-in a missing index stops startup.
+In the standalone examples set the model-check flag to `false` and add `:ro`
+to the mount after the build. A missing index on a read-only mount stops startup
+before calling either API.
 
 ### Recover a failed build
 
-`Embedding check` and `Reasoning check` describe the current start. If you see
-`No build attempted`, a previous attempt blocked automatic indexing. Passing
-both checks does not clear that block. Check `docker compose logs cwe-mcp`
-for the original failure, or the terminal output for a manual build.
+Check `docker compose logs cwe-mcp` for the actual failure and last known stage,
+or the terminal output for a manual build. A failed or interrupted automatic
+attempt blocks both probes and building on restart, including with legacy
+blocked records for the selected cache key. No timed retry clears the block.
 
 Both startup and manual builds log the document and batch counts, batch times,
 verification and publication to stderr. The volume records the last stage
@@ -198,18 +202,19 @@ only tells you where it stopped. Check the container exit status and host logs
 for the reason. Concurrent requests share a batch range. Older records may
 have no progress details. No provider messages or input text are stored.
 
-After fixing the cause, use the **same Compose project, files, image, provider
-settings and writable volume**. Do not delete the volume. The explicit build
-below authorizes another attempt and can incur charges. A failed or interrupted
-provider call may also cost money. Startup never retries a blocked build.
+Fix the cause before retrying. For an unrecoverable cache, stop the service with
+`docker compose down`, identify and remove **only its dedicated index volume**
+with `docker volume rm <actual-index-volume-name>`, then start again. Compose
+usually prefixes the name with the project name; confirm it before removal.
+This loses every cached index and saved check in that volume. The next start
+calls the provider again and can incur charges. Never use `docker compose down -v`
+as a recovery shortcut: it removes other Compose volumes too. Preserve any volume
+needed for rollback; choosing a fresh dedicated volume is an alternative.
 
-```sh
-docker compose run --rm cwe-mcp index build --version 5.1 --mode hybrid --live &&
-  docker compose up -d --wait
-```
-
-For a corrupt or incompatible index restore a trusted backup or choose a fresh
-volume. No health check, query or report triggers a build or enters the cache.
+The explicit `index build --version 5.1 --mode hybrid --live` remains available
+for intentional manual builds. Failed or interrupted provider calls may also
+incur charges. No health check, query or report triggers a build or enters the
+persistent cache.
 
 ## Run with oMLX
 
@@ -231,15 +236,12 @@ Use HTTPS across the LAN. Do not set `OPENAI_CUSTOM_HEADERS`.
 
 Use exact model IDs, including any gateway prefix. Get the embedding ID from
 the gateway's private startup summary, not `/v1/models`. For direct oMLX use
-the unprefixed served IDs. Set `CWE_MCP_EMBEDDING_REVISION` to your immutable
-weights/tokenizer revision or a local version label you change whenever the
-weights, tokenizer, quantization or pooling change. Here is an example:
+the unprefixed served IDs. Here is an example:
 
 ```sh
 export CWE_MCP_PROVIDER=omlx
 export CWE_MCP_REASONING_MODEL=MacStudio/Qwen3.8-27B-oQ4e-mtp
 export CWE_MCP_EMBEDDING_MODEL=MacStudio/Qwen3-Embedding-0.6B-8bit
-export CWE_MCP_EMBEDDING_REVISION=qwen3-06b-8bit-r1
 ```
 
 The [standalone oMLX example](README.md#local-via-omlx) needs only its own
@@ -269,9 +271,11 @@ including the Qwen query instruction when present.
 
 The 1,479 rows take 48 requests with the reference profile. Each subsequent
 batch and query includes the first public row to check for a changed vector
-space. This check cannot identify every model change. Never reuse an alias for
-new weights without changing the revision. If your server exposes a different
-embedding profile, change the settings and recreate the container.
+space. This check cannot identify every model change. If weights, tokenizer,
+quantization or pooling change behind the same ID, use a new model ID or
+[manually reset the index](#recover-a-failed-build). The removed embedding
+revision setting is ignored. For a different embedding profile, change the
+settings and recreate the container.
 
 ### Classification result cache
 
@@ -337,8 +341,7 @@ without queuing. The web limit (1–16) also respects `CWE_MCP_REASONING_CONCURR
 shared with paid MCP requests. One anonymous visitor can consume the quota or
 temporarily occupy the last paid slot. Local lookups remain available.
 
-At the image defaults, 50 × ($0.001 + $0.04) = **$2.05** in estimated anonymous
-allowances per rolling day per process. This is not a billing cap. Restarts reset
+These request quotas are not a billing cap. Restarts reset
 the counters, replicas multiply them, and authenticated calls have separate usage.
 Check prices, monitor spend and set provider limits where available. Before
 remote use, restrict direct backend access and apply TLS, request limits and
@@ -358,7 +361,7 @@ provider response or credentials.
 | `retrieval_failure` | Embedding service and hybrid search |
 | `provider_failure` | Reasoning service and access to the selected model |
 | `invalid_output` | Whether the model returned a valid, supported mapping |
-| `limit_reached` | Request, time, token and cost limits |
+| `limit_reached` | Request, time and token limits |
 | `configuration_error` | Embedding and reasoning settings |
 | `unknown` | The classifier returned an unrecognized error code |
 
@@ -378,20 +381,17 @@ EOF
 Keyword queries stay local. Semantic and hybrid
 search can send queries to the selected provider. MCP [classification](#classify-a-report) requires
 `live: true` and can send report text, context and catalog evidence for embedding
-and reasoning. Only submit authorized data. In OpenAI mode the image uses these estimates as of
-2026-12-26 ([check current prices](https://developers.openai.com/api/docs/pricing/)):
+and reasoning. Only submit authorized data. OpenAI defaults to
+`text-embedding-3-small` (1,536 dimensions) and `gpt-5.4-mini`.
+The image allows one attempt per query stage and one concurrent classification
+by default.
 
-| Stage | Model | USD per million input / output tokens | Per-call budget |
-| --- | --- | --- | --- |
-| Embedding | `text-embedding-3-small`, 1,536 dimensions | $0.02 / n/a | $0.001 |
-| Reasoning | `gpt-5.4-mini` | $0.75 / $4.50 | $0.04 |
-
-The image allows one attempt per stage and one concurrent paid call by default.
-These limits do not cap daily spend. For another reasoning model set `CWE_MCP_REASONING_MODEL` and
-all three `CWE_MCP_REASONING_` settings `PRICING_DATE` (YYYY-MM-DD),
-`INPUT_USD_PER_MILLION` and `OUTPUT_USD_PER_MILLION`. Set `MAX_USD` under the
-same prefix to cover both [token limits](#classify-a-report) at those prices.
-Missing custom pricing or insufficient budgets prevent startup.
+Neither provider uses runtime prices, pricing dates or USD ceilings for startup,
+index builds, search or classification. Old USD settings no longer cap use.
+Check [OpenAI prices](https://developers.openai.com/api/docs/pricing/), monitor
+usage and set monetary limits at the provider where available. Technical
+request, time, token, concurrency and anonymous rate limits still apply;
+they are not spending caps. Evaluation-only pricing controls remain separate.
 
 ### Local stdio and CLI
 
@@ -411,12 +411,10 @@ See [builds, updates, rollback and data refresh](distribution/README.md).
 ## Run the MCP server
 
 For a [source installation](DEVELOPING.md#install-from-source) in OpenAI mode, both transports
-require the catalog, a [hybrid index](DEVELOPING.md#preview-a-hybrid-index),
+require the catalog, a writable [index cache](#catalog-index-cache) on a miss,
 `OPENAI_API_KEY`, [embedding settings](DEVELOPING.md#preview-a-hybrid-index) and
-[reasoning settings](#classify-a-report). Set dated prices and budgets that
-cover one 4,096-byte embedding query and one reasoning request at the configured
-input and output token limits. Startup verifies an existing index offline
-unless you also enable [model checks](#startup-diagnostics).
+[reasoning settings](#classify-a-report). Startup verifies an existing index
+offline unless the selected pair still needs enabled [model checks](#startup-diagnostics).
 The offline catalog CLI needs no API key.
 
 Configure a local MCP client to launch the installed
@@ -456,7 +454,7 @@ return no recommendation. Treat generated and catalog text as untrusted data.
 `CWE_MCP_TOOL_CONCURRENCY` limits simultaneous tool calls (default 8, maximum
 128). Calls requiring inference also share `CWE_MCP_REASONING_CONCURRENCY`
 (default 1, maximum 16). Excess calls return `busy` without queuing. These
-limits apply per process. Provider budgets apply per call, not per day.
+limits apply per process; there is no application spending cap.
 Client cancellation can interrupt pending work. A retry may incur new charges
 even if the client never received the original answer.
 
@@ -489,15 +487,10 @@ listener indicates the service is not ready.
 
 **`classify --live` sends data to the selected provider.** For [oMLX](#run-with-omlx), use the local settings above. For paid OpenAI calls, supply a verified
 hybrid index, `OPENAI_API_KEY` and the [embedding settings](DEVELOPING.md#preview-a-hybrid-index).
-Set the reasoning model and limits separately. Check [current prices](https://developers.openai.com/api/docs/pricing/)
-before using these example USD rates per million tokens:
+Set the reasoning model and technical limits separately:
 
 ```sh
 export CWE_MCP_REASONING_MODEL=gpt-5.4-mini
-export CWE_MCP_REASONING_PRICING_DATE=2026-12-26
-export CWE_MCP_REASONING_INPUT_USD_PER_MILLION=0.75
-export CWE_MCP_REASONING_OUTPUT_USD_PER_MILLION=4.50
-export CWE_MCP_REASONING_MAX_USD=0.04
 uv run cwe-mcp classify --live <<'EOF'
 {"description":"The audit log records plaintext passwords.","context":"The login handler logs every submitted field."}
 EOF
@@ -533,12 +526,11 @@ produce a nonzero exit and a diagnostic on stderr instead of a classification.
 Optional `CWE_MCP_REASONING_` settings: `MAX_REQUESTS` (1), `RETRIES` for transient
 errors (0, maximum 2), `TIMEOUT_SECONDS` per reasoning attempt (30), `MAX_SECONDS`
 across both stages (60), `CONCURRENCY` per shared classifier (1, maximum 16),
-`MAX_INPUT_TOKENS` (32,768) and `MAX_OUTPUT_TOKENS` (2,048). Raise both the
-request and cost limits if enabling retries. The serialized request plus 256
+`MAX_INPUT_TOKENS` (32,768) and `MAX_OUTPUT_TOKENS` (2,048). Raise the
+request limit if enabling retries. The serialized request plus 256
 bytes of framing must fit the input allowance at one token per byte. Excess
-input fails without truncation. Each stage reserves its own estimated maximum
-before sending and keeps the reserve for unknown usage. Both budgets apply per
-invocation; cancellation cannot guarantee that OpenAI stops work or billing.
+input fails without truncation. Limits apply per invocation; cancellation
+cannot guarantee that the provider stops work or billing.
 
 ## License
 

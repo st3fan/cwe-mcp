@@ -117,14 +117,11 @@ These examples use the default OpenAI provider. For oMLX use the
 [local model and index settings](ABOUT.md#run-with-omlx) instead.
 
 Choose a fresh path. Previewing sends nothing, needs no credentials and
-writes no files. Set the rate and its date from [OpenAI pricing](https://developers.openai.com/api/docs/pricing/)
-to see a dollar estimate. The following values illustrate a single build:
+writes no files. It reports the rows and technical request limits, not a dollar
+budget. Neither provider needs runtime pricing settings:
 
 ```sh
 export CWE_MCP_INDEX_DIR="$HOME/.local/share/cwe-mcp/hybrid-5.1"
-export CWE_MCP_EMBEDDING_PRICING_DATE=2026-12-26
-export CWE_MCP_EMBEDDING_USD_PER_MILLION=0.02
-export CWE_MCP_EMBEDDING_MAX_USD=0.02
 uv run --offline cwe-mcp index build --version 5.1 --mode hybrid
 ```
 
@@ -140,21 +137,21 @@ reuses the collection. A keyword-only directory cannot pass hybrid checks.
 
 For a profile-keyed cache, unset `CWE_MCP_INDEX_DIR` and set an absolute
 `CWE_MCP_INDEX_CACHE_DIR`. This leaves keyword search on `indexes/5.1`.
-`serve` can [build at startup](ABOUT.md#catalog-index-cache) with explicit
-opt-in. In source installs `CWE_MCP_BUILD_MAX_REQUESTS`, `CWE_MCP_BUILD_MAX_USD`
-and `CWE_MCP_BUILD_MAX_SECONDS` override the corresponding embedding limits
-for catalog builds only. Startup always sets retries to zero.
+`serve` [automatically builds on a miss](ABOUT.md#catalog-index-cache), without
+a switch, after local checks and the persistent restart guard. In source installs
+`CWE_MCP_BUILD_MAX_REQUESTS` and `CWE_MCP_BUILD_MAX_SECONDS` override the
+corresponding embedding limits for catalog builds only. Startup always sets
+retries to zero. For prebuilt read-only caches, disable model probes unless
+the selected pair has already passed checks in that cache.
 
 Query embedding limits use the `CWE_MCP_EMBEDDING_` prefix, independently of
 reasoning. In OpenAI mode `MODEL` and `DIMENSIONS` accept only `text-embedding-3-small`
-and 1536. Changing either requires explicit support and a new index. Live
-requests require dated pricing and `MAX_USD`. Each batch contains up to 32
-rows (128 KiB total). `CONCURRENCY` defaults to 1 (maximum 4), `MAX_REQUESTS`
+and 1536. Changing either requires explicit support and a new index. Each batch
+contains up to 32 rows (128 KiB total). `CONCURRENCY` defaults to 1 (maximum 4), `MAX_REQUESTS`
 to 50, `RETRIES` to 0 (maximum 2), `TIMEOUT_SECONDS` to 30 per attempt and
 `MAX_SECONDS` to 300 for the session. The preview includes all retries. The
-builder reserves one token per input byte before each attempt, reconciles
-known usage and retains reservations for unknown usage. Limits apply per
-invocation. Estimates depend on supplied prices and are not billing records.
+input/context check conservatively counts one token per UTF-8 byte. Limits
+apply per invocation; there are no runtime USD ceilings or reservations.
 Failure cancels pending batches and leaves the previous directory intact.
 
 ## Search with embeddings
@@ -212,7 +209,7 @@ or installing the catalog, run `uv run --offline pytest -k paired_saved_runs`.
 ## Preview a retrieval comparison
 
 `uv run --offline cwe-mcp eval retrieval` previews the clean development
-inputs, controls and embedding budget without needing an index or API key.
+inputs, controls and evaluation embedding budget without needing an index or API key.
 Read the [comparison guide](evaluations/README.md#compare-retrieval-methods)
 before approving a live run. It compares keyword, semantic, hybrid and
 hierarchy-expanded candidates at 5, 10 and 20 without calling a classifier.
@@ -231,13 +228,16 @@ the model's own knowledge. The [grounded run](evaluations/README.md#collect-a-ma
 adds retrieval and checks every choice against the catalog. Review both budgets
 before requesting approval for a paid run. Only `--live` opts in. The `uv`
 flag `--offline` controls package downloads, not the program's network access.
+Evaluation-only pricing and budget controls and saved result formats are
+unchanged; they are separate from runtime settings and do not cap deployments.
 
 For [the pinned evaluation](https://github.com/st3fan/cwe-mcp/issues/54), keep
 the original image and index digests. A run on a newer image is a separate
 comparison. Preview and approve its OpenAI catalog build separately, record
-the image digest, catalog and hybrid manifest hashes, model and build cost,
+the image digest, catalog and hybrid manifest hashes, model and observed build cost,
 then mount that same volume at `/index:ro` for grounded runs and MCP checks
-with startup builds disabled. Do not count indexing against query budgets.
+with model probes disabled. A read-only cache miss fails before provider calls.
+Do not count indexing against evaluation query budgets.
 
 ## Test the web interface offline
 

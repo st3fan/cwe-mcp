@@ -21,10 +21,6 @@ TOKEN = "private-bearer-marker"
 SECRETS = {"OPENAI_API_KEY": KEY, "CWE_MCP_BEARER_TOKEN": TOKEN}
 REPORT = "The audit log stores plaintext passwords for every successful login. private-report"
 MODEL = {"CWE_MCP_REASONING_MODEL": "custom-model"}
-RATES = {
-    "CWE_MCP_REASONING_INPUT_USD_PER_MILLION": "0.5",
-    "CWE_MCP_REASONING_OUTPUT_USD_PER_MILLION": "2",
-}
 PROXY = {"CWE_MCP_HTTP_ALLOWED_HOSTS": '["cwe.example.org","127.0.0.1:8000"]'}
 PROJECT = f"cwe-check-{os.getpid()}"
 CACHE = f"{PROJECT}_cwe-index:/index:ro"
@@ -193,13 +189,20 @@ async def check_http() -> None:
             assert response.status_code == 200 and response.text == "ready"
 
 
-async def check_web(container: str, destination: str = "OpenAI") -> None:
+async def check_web(
+    container: str, destination: str = "OpenAI", *, warm: bool = False
+) -> None:
     startup = docker("logs", container)
     assert startup.startswith("INFO Starting cwe-mcp")
     if revision := os.getenv("GITHUB_SHA"):
         assert f"git {revision[:12]}" in startup
     assert "host.docker.internal" not in startup
-    assert "Embedding check: OK" in startup and "Reasoning check: OK" in startup
+    if warm:
+        assert "Model checks skipped (already passed for this pair)" in startup
+        assert "Checking" not in startup and "reused, 1479 entries" in startup
+    else:
+        assert "Embedding check: OK" in startup and "Reasoning check: OK" in startup
+        assert "built, 1479 entries" in startup
     assert startup.endswith("Startup checks completed")
     async with httpx.AsyncClient(base_url=URL, trust_env=False) as http:
         page = await http.get("/")
@@ -226,7 +229,7 @@ async def check_web(container: str, destination: str = "OpenAI") -> None:
 
 
 async def check_stdio(env: dict[str, str]) -> None:
-    env = env | {"CWE_MCP_TRANSPORT": "stdio", "CWE_MCP_INDEX_ON_STARTUP": "true"}
+    env = env | {"CWE_MCP_TRANSPORT": "stdio"}
     params = StdioServerParameters(
         command="docker",
         args=[
@@ -319,9 +322,7 @@ def check_launch() -> None:
             ({"CWE_MCP_BEARER_TOKEN": TOKEN}, "OPENAI_API_KEY"),
             ({"OPENAI_API_KEY": KEY}, "CWE_MCP_BEARER_TOKEN"),
             (SECRETS | {"CWE_MCP_BEARER_TOKEN": KEY}, "CWE_MCP_BEARER_TOKEN"),
-            (SECRETS | MODEL, "configuration_error"),
-            (SECRETS | MODEL | RATES, "configuration_error"),
-            (SECRETS | {"CWE_MCP_REASONING_MAX_USD": "0.001"}, "limit_reached"),
+            (SECRETS | {"CWE_MCP_REASONING_MODEL": "bad model"}, "configuration_error"),
         ]:
             rejected(env, message)
             output = docker(
@@ -340,7 +341,7 @@ def check_launch() -> None:
             },
             simulated=True,
         ) as container:
-            asyncio.run(check_web(container))
+            asyncio.run(check_web(container, warm=launch is running))
             # Exhausting anonymous quota must not disable paid MCP tools.
             asyncio.run(check_tools(simulated=True))
         with launch(SECRETS) as container:
@@ -354,13 +355,7 @@ def check_launch() -> None:
                 "&& test ! -e data/indexes/5.1/vectors.f32 && test ! -w /index",
             )
             asyncio.run(check_tools())
-        with launch(
-            SECRETS
-            | PROXY
-            | MODEL
-            | RATES
-            | {"CWE_MCP_REASONING_PRICING_DATE": "2026-12-26"}
-        ):
+        with launch(SECRETS | PROXY | MODEL):
             asyncio.run(check_http())
 
 
@@ -379,8 +374,7 @@ def check_image() -> None:
         "echo 'zip slip archive traversal' | python entrypoint.py catalog search --limit 1",
     )
     assert json.loads(keyword)["hits"][0]["id"] == 23
-    rejected(SECRETS, "CWE_MCP_INDEX_ON_STARTUP")
-    rejected(SECRETS | {"CWE_MCP_INDEX_ON_STARTUP": "true"}, "writable cache")
+    rejected(SECRETS | {"CWE_MCP_CHECK_MODELS_ON_STARTUP": "true"}, "writable cache")
     check_launch()
     with running(
         SECRETS | {"CWE_MCP_HTTP_ALLOWED_HOSTS": '["cwe.example.org"]'}, healthy=False
@@ -392,7 +386,6 @@ def check_image() -> None:
         "OMLX_API_KEY": "private-local-marker",
         "OMLX_BASE_URL": "http://host.docker.internal:8001/v1",
         "CWE_MCP_EMBEDDING_MODEL": "Mac/embed",
-        "CWE_MCP_EMBEDDING_REVISION": "test-r1",
         "CWE_MCP_REASONING_MODEL": "Mac/chat",
         "CWE_MCP_WEB_ENABLED": "true",
         "CWE_MCP_WEB_MAX_PER_DAY": "2",
@@ -431,7 +424,8 @@ def check_image() -> None:
     legacy = local | {"CWE_MCP_INDEX_DIR": "/index/5.1"}
     asyncio.run(check_stdio(legacy))
     rejected(
-        legacy | {"CWE_MCP_BEARER_TOKEN": TOKEN, "CWE_MCP_EMBEDDING_REVISION": "other"},
+        legacy
+        | {"CWE_MCP_BEARER_TOKEN": TOKEN, "CWE_MCP_EMBEDDING_MODEL": "Mac/other"},
         "collection",
         "-v",
         CACHE,

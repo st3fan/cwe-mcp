@@ -83,7 +83,6 @@ class EmbeddingSpec(BaseModel):
     provider: Literal["omlx"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
-    revision: str | None = Field(default=None, exclude_if=lambda v: v is None)
     query_prefix: str | None = Field(default=None, exclude_if=lambda v: v is None)
     format: Literal["unit-f32le-v1"]
     row_hashes: tuple[str, ...]
@@ -97,7 +96,6 @@ class EmbeddingSpec(BaseModel):
             model=profile.model if profile else "text-embedding-3-small",
             dimensions=profile.dimensions if profile else 1536,
             provider="omlx" if local else None,
-            revision=profile.revision if profile else None,
             query_prefix=QUERY_PREFIX if local else None,
             format="unit-f32le-v1",
             row_hashes=hashes,

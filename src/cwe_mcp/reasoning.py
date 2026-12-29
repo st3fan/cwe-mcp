@@ -3,10 +3,8 @@
 import asyncio
 import re
 from dataclasses import dataclass, field
-from datetime import date
-from decimal import Decimal
 from time import monotonic
-from typing import Annotated, Literal, Self
+from typing import Literal, Self
 
 import httpx2
 from openai import OpenAIError
@@ -37,8 +35,6 @@ _GROUNDING = """Choose only IDs from the candidates. Relationships and suggested
 _PROSE = "Use concise plain text without identifiers, URLs, code or verbatim report excerpts."
 _LOCAL_PROSE = "Put each CWE number only in the id field. In explanation, describe the defect in one plain sentence without CWE labels, numbers, URLs, code or verbatim excerpts. Omit candidates that merely share a topic but require facts absent from the report."
 
-type Dollars = Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=6)]
-
 
 class Settings(Provider):
     model_config = SettingsConfigDict(
@@ -46,10 +42,6 @@ class Settings(Provider):
     )
 
     model: str = Field(max_length=256)
-    pricing_date: date | None = None
-    input_usd_per_million: Dollars | None = None
-    output_usd_per_million: Dollars | None = None
-    max_usd: Dollars | None = None
     max_requests: int = Field(default=1, gt=0, le=30000)
     max_input_tokens: int = Field(default=32768, gt=0, le=1000000)
     max_output_tokens: int = Field(default=2048, ge=16, le=100000)
@@ -63,30 +55,9 @@ class Settings(Provider):
         if self.provider == "omlx":
             if not re.fullmatch(LOCAL_MODEL, self.model):
                 raise ValueError("Specify a local reasoning model")
-        elif not re.fullmatch(
-            r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", self.model
-        ) or not all(
-            (
-                self.pricing_date,
-                self.input_usd_per_million,
-                self.output_usd_per_million,
-                self.max_usd,
-            )
-        ):
-            raise ValueError("Provide an OpenAI model, dated pricing and budget")
+        elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", self.model):
+            raise ValueError("Specify an OpenAI reasoning model")
         return self
-
-    def cost(self, inputs: int, outputs: int) -> Decimal:
-        if self.provider == "omlx":
-            return Decimal(0)
-        assert self.input_usd_per_million and self.output_usd_per_million
-        return (
-            inputs * self.input_usd_per_million + outputs * self.output_usd_per_million
-        ) / 1000000
-
-    @property
-    def reserve(self) -> Decimal:
-        return self.cost(self.max_input_tokens, self.max_output_tokens)
 
 
 class LocalUsage(BaseModel):
@@ -105,7 +76,6 @@ class LocalResponse(BaseModel):
 
 @dataclass
 class Attempt:
-    estimated_usd: Decimal
     input_tokens: int | None = None
     output_tokens: int | None = None
     latency_ms: int = 0
@@ -113,29 +83,22 @@ class Attempt:
 
 @dataclass
 class Reasoner:
-    """One spending ledger per classification or sequential evaluation run."""
+    """Record usage per classification or sequential evaluation run."""
 
     settings: Settings
     key: SecretStr = field(init=False, repr=False)
-    estimated_usd: Decimal = Decimal(0)
     attempts: list[Attempt] = field(default_factory=list)
-    stop_reason: Literal["requests", "budget", "tokens", "provider_error"] | None = None
+    stop_reason: Literal["requests", "tokens", "provider_error"] | None = None
 
     def __post_init__(self) -> None:
         key = self.settings.key
         if not key or not key.get_secret_value().strip():
             raise ClassificationError("configuration_error")
         self.key = key
-        self.check_budget()
 
-    def check_budget(self) -> None:
+    def check_limits(self) -> None:
         if len(self.attempts) >= self.settings.max_requests:
             self.stop_reason = "requests"
-        elif (
-            self.settings.max_usd is not None
-            and self.estimated_usd + self.settings.reserve > self.settings.max_usd
-        ):
-            self.stop_reason = "budget"
         if self.stop_reason:
             raise ClassificationError("limit_reached")
 
@@ -171,8 +134,8 @@ class Reasoner:
             else "Use your own CWE knowledge. Set review_justification to null."
         )
         for retry in range(settings.retries + 1):
-            self.check_budget()
-            attempt = Attempt(settings.reserve)
+            self.check_limits()
+            attempt = Attempt()
             sent = False
             blocked = False
 
@@ -187,7 +150,6 @@ class Reasoner:
                     raise ClassificationError("limit_reached")
                 sent = True
                 self.attempts.append(attempt)
-                self.estimated_usd += attempt.estimated_usd
 
             start = monotonic()
             usage = RunUsage()
@@ -260,9 +222,5 @@ class Reasoner:
                 if sent and usage.input_tokens > 0 and usage.output_tokens > 0:
                     attempt.input_tokens = usage.input_tokens
                     attempt.output_tokens = usage.output_tokens
-                    attempt.estimated_usd = settings.cost(
-                        usage.input_tokens, usage.output_tokens
-                    )
-                    self.estimated_usd += attempt.estimated_usd - settings.reserve
             await asyncio.sleep(2**retry)
         raise ClassificationError("provider_failure")
