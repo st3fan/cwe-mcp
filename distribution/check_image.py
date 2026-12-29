@@ -7,6 +7,7 @@ import re
 import subprocess
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -20,20 +21,22 @@ URL = "http://127.0.0.1:8000"
 KEY = "private-key-marker"
 TOKEN = "private-bearer-marker"
 SECRETS = {"OPENAI_API_KEY": KEY, "CWE_MCP_BEARER_TOKEN": TOKEN}
+OMLX = {
+    "CWE_MCP_PROVIDER": "omlx",
+    "OMLX_API_KEY": "private-local-marker",
+    "OMLX_BASE_URL": "http://host.docker.internal:8001/v1",
+    "CWE_MCP_EMBEDDING_MODEL": "Mac/embed",
+    "CWE_MCP_REASONING_MODEL": "Mac/chat",
+    "CWE_MCP_WEB_ENABLED": "true",
+    "CWE_MCP_WEB_MAX_PER_DAY": "2",
+}
 REPORT = "The audit log stores plaintext passwords for every successful login. private-report"
 MODEL = {"CWE_MCP_REASONING_MODEL": "custom-model"}
 PROXY = {"CWE_MCP_HTTP_ALLOWED_HOSTS": '["cwe.example.org","127.0.0.1:8000"]'}
 PROJECT = f"cwe-check-{os.getpid()}"
 CACHE = f"{PROJECT}_cwe-index:/index:ro"
-COMPOSE = [
-    "compose",
-    "-p",
-    PROJECT,
-    "--env-file",
-    "/dev/null",
-    "-f",
-    "compose.yaml",
-]
+COMPOSE = ["compose", "--env-file", "/dev/null", "-f", "compose.yaml"]
+SERVER_COMPOSE = [*COMPOSE, "-p", PROJECT]
 
 
 def docker(*args: str, env: dict[str, str] | None = None, fails: bool = False) -> str:
@@ -79,7 +82,7 @@ def rejected(env: dict[str, str], message: str, *options: str) -> None:
 
 @contextmanager
 def composed(env: dict[str, str], *, simulated: bool = False) -> Iterator[str]:
-    command = COMPOSE + (
+    command = SERVER_COMPOSE + (
         ["-f", "distribution/compose.simulated.yaml"] if simulated else []
     )
     if "OMLX_API_KEY" in env:
@@ -328,7 +331,25 @@ async def check_tools(
             )
 
 
-def check_launch() -> None:
+def check_standalone() -> None:
+    assert docker("run", "--rm", "--network=none", IMAGE, "--version").startswith(
+        "cwe-mcp "
+    )
+    keyword = docker(
+        "run",
+        "--rm",
+        "--network=none",
+        "--read-only",
+        "--entrypoint=sh",
+        IMAGE,
+        "-ec",
+        "echo 'zip slip archive traversal' | python entrypoint.py catalog search --limit 1",
+    )
+    assert json.loads(keyword)["hits"][0]["id"] == 23
+    rejected(SECRETS | {"CWE_MCP_CHECK_MODELS_ON_STARTUP": "true"}, "writable cache")
+
+    # Compose run publishes no ports. Keep its volume and teardown separate too.
+    command = [*COMPOSE, "-p", f"{PROJECT}-invalid"]
     try:
         for env, message in [
             ({"CWE_MCP_BEARER_TOKEN": TOKEN}, "OPENAI_API_KEY"),
@@ -338,11 +359,14 @@ def check_launch() -> None:
         ]:
             rejected(env, message)
             output = docker(
-                *COMPOSE, "run", "--rm", "-T", "cwe-mcp", env=env, fails=True
+                *command, "run", "--rm", "-T", "cwe-mcp", env=env, fails=True
             )
             assert message in output, output
     finally:
-        docker(*COMPOSE, "down")
+        docker(*command, "down", "--volumes")
+
+
+def check_servers() -> None:
     for launch in (composed, running):
         with launch(
             SECRETS
@@ -370,40 +394,8 @@ def check_launch() -> None:
         with launch(SECRETS | PROXY | MODEL):
             asyncio.run(check_http())
 
-
-def check_image() -> None:
-    assert docker("run", "--rm", "--network=none", IMAGE, "--version").startswith(
-        "cwe-mcp "
-    )
-    keyword = docker(
-        "run",
-        "--rm",
-        "--network=none",
-        "--read-only",
-        "--entrypoint=sh",
-        IMAGE,
-        "-ec",
-        "echo 'zip slip archive traversal' | python entrypoint.py catalog search --limit 1",
-    )
-    assert json.loads(keyword)["hits"][0]["id"] == 23
-    rejected(SECRETS | {"CWE_MCP_CHECK_MODELS_ON_STARTUP": "true"}, "writable cache")
-    check_launch()
-    with running(
-        SECRETS | {"CWE_MCP_HTTP_ALLOWED_HOSTS": '["cwe.example.org"]'}, healthy=False
-    ):
-        pass
-    asyncio.run(check_stdio({"OPENAI_API_KEY": KEY}))
-    local = {
-        "CWE_MCP_PROVIDER": "omlx",
-        "OMLX_API_KEY": "private-local-marker",
-        "OMLX_BASE_URL": "http://host.docker.internal:8001/v1",
-        "CWE_MCP_EMBEDDING_MODEL": "Mac/embed",
-        "CWE_MCP_REASONING_MODEL": "Mac/chat",
-        "CWE_MCP_WEB_ENABLED": "true",
-        "CWE_MCP_WEB_MAX_PER_DAY": "2",
-    }
     with composed(
-        SECRETS | local | {"CWE_MCP_CHECK_MODELS_ON_STARTUP": "true"}, simulated=True
+        SECRETS | OMLX | {"CWE_MCP_CHECK_MODELS_ON_STARTUP": "true"}, simulated=True
     ) as container:
         docker(
             "exec",
@@ -432,8 +424,19 @@ def check_image() -> None:
         asyncio.run(check_web(container, "oMLX"))
         asyncio.run(check_tools(simulated=True))
         asyncio.run(check_tools(simulated=True, stdio_container=container))
-    asyncio.run(check_stdio(local))
-    legacy = local | {"CWE_MCP_INDEX_DIR": "/index/5.1"}
+
+
+def check_unhealthy() -> None:
+    with running(
+        SECRETS | {"CWE_MCP_HTTP_ALLOWED_HOSTS": '["cwe.example.org"]'}, healthy=False
+    ):
+        pass
+
+
+def check_restarts() -> None:
+    asyncio.run(check_stdio({"OPENAI_API_KEY": KEY}))
+    asyncio.run(check_stdio(OMLX))
+    legacy = OMLX | {"CWE_MCP_INDEX_DIR": "/index/5.1"}
     asyncio.run(check_stdio(legacy))
     rejected(
         legacy
@@ -446,6 +449,14 @@ def check_image() -> None:
 
 if __name__ == "__main__":
     try:
-        check_image()
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            standalone = worker.submit(check_standalone)
+            check_servers()
+            standalone.result()
+
+            # All indexes are built. Both checks now mount the cache read-only.
+            unhealthy = worker.submit(check_unhealthy)
+            check_restarts()
+            unhealthy.result()
     finally:
-        docker(*COMPOSE, "down", "--volumes")
+        docker(*SERVER_COMPOSE, "down", "--volumes")

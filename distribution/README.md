@@ -10,8 +10,11 @@ uv run --locked python distribution/check_image.py
 ```
 
 The last command needs Docker Compose and a free loopback port 8000. It checks
-both launch methods with synthetic credentials and an MCP client. First it tests
-the unmodified image. For inference, the test mounts a simulated transport
+both launch methods with synthetic credentials and an MCP client. CLI and
+invalid startup checks run alongside the server tests. The invalid Compose
+cases use a separate project and never bind the server port.
+
+For inference, the test mounts a simulated transport
 read-only and maps the OpenAI hostname to loopback. Both providers build
 synthetic indexes in one disposable volume and restart without networking
 on read-only mounts. The harness checks search and classification over HTTP and
