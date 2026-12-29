@@ -26,12 +26,12 @@ OMLX = {
     "OMLX_API_KEY": "private-local-marker",
     "OMLX_BASE_URL": "http://host.docker.internal:8001/v1",
     "CWE_MCP_EMBEDDING_MODEL": "Mac/embed",
-    "CWE_MCP_REASONING_MODEL": "Mac/chat",
+    "CWE_MCP_CLASSIFICATION_MODEL": "Mac/chat",
     "CWE_MCP_WEB_ENABLED": "true",
     "CWE_MCP_WEB_MAX_PER_DAY": "2",
 }
 REPORT = "The audit log stores plaintext passwords for every successful login. private-report"
-MODEL = {"CWE_MCP_REASONING_MODEL": "custom-model"}
+MODEL = {"CWE_MCP_CLASSIFICATION_MODEL": "custom-model"}
 PROXY = {"CWE_MCP_HTTP_ALLOWED_HOSTS": '["cwe.example.org","127.0.0.1:8000"]'}
 PROJECT = f"cwe-check-{os.getpid()}"
 CACHE = f"{PROJECT}_cwe-index:/index:ro"
@@ -205,7 +205,9 @@ async def check_web(
         assert "Model checks skipped (already passed for this pair)" in startup
         assert "Checking" not in startup and "reused, 1479 entries" in startup
     else:
-        assert "Embedding check: OK" in startup and "Reasoning check: OK" in startup
+        assert (
+            "Embedding check: OK" in startup and "Classification check: OK" in startup
+        )
         assert "built, 1479 entries" in startup
     assert startup.endswith("Startup checks completed")
     async with httpx.AsyncClient(base_url=URL, trust_env=False) as http:
@@ -355,7 +357,10 @@ def check_standalone() -> None:
             ({"CWE_MCP_BEARER_TOKEN": TOKEN}, "OPENAI_API_KEY"),
             ({"OPENAI_API_KEY": KEY}, "CWE_MCP_BEARER_TOKEN"),
             (SECRETS | {"CWE_MCP_BEARER_TOKEN": KEY}, "CWE_MCP_BEARER_TOKEN"),
-            (SECRETS | {"CWE_MCP_REASONING_MODEL": "bad model"}, "configuration_error"),
+            (
+                SECRETS | {"CWE_MCP_CLASSIFICATION_MODEL": "bad model"},
+                "configuration_error",
+            ),
         ]:
             rejected(env, message)
             output = docker(

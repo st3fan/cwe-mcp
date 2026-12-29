@@ -127,7 +127,7 @@ def tools(classifier: Classifier, limits: Limits) -> FastMCP:
     # Keep the union of object results at the root, as in the CLI.
     @server.tool(
         output_schema={"type": "object", **TypeAdapter(Result).json_schema()},
-        description=f"Map a reported vulnerability to ranked CWEs or return abstained or no_candidates. Set live to true only with permission to send the report and catalog evidence to {destination} for {processing} and reasoning. Use at most 4096 UTF-8 bytes including the newline before optional context.{cache_notice}",
+        description=f"Map a reported vulnerability to ranked CWEs or return abstained or no_candidates. Set live to true only with permission to send the report and catalog evidence to {destination} for {processing} and classification. Use at most 4096 UTF-8 bytes including the newline before optional context.{cache_notice}",
     )
     async def classify_vulnerability(
         description: str,
@@ -153,7 +153,7 @@ def tools(classifier: Classifier, limits: Limits) -> FastMCP:
                 "configuration_error": "check server settings.",
                 "limit_reached": "check request, time and token limits.",
                 "retrieval_failure": "could not retrieve candidates.",
-                "provider_failure": "reasoning request failed.",
+                "provider_failure": "classification request failed.",
                 "invalid_output": "the model response failed validation.",
             }
             raise ToolError(f"{exc.code}: {messages[exc.code]}") from None

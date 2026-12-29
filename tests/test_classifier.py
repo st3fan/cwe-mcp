@@ -45,7 +45,7 @@ def collection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Collection:
     monkeypatch.setenv("OPENAI_BASE_URL", "https://invalid.example")
     monkeypatch.setenv("CWE_MCP_CATALOG_DIR", str(tmp_path))
     monkeypatch.setenv("CWE_MCP_INDEX_DIR", str(tmp_path / "index"))
-    monkeypatch.setenv("CWE_MCP_REASONING_MODEL", "gpt-5.4")
+    monkeypatch.setenv("CWE_MCP_CLASSIFICATION_MODEL", "gpt-5.4")
     return Collection.read(corpus, tmp_path / "index", require_vectors=True)
 
 
@@ -147,7 +147,7 @@ def local_index(
         "OMLX_API_KEY": "private-local",
         "CWE_MCP_EMBEDDING_MODEL": "Mac/embed",
         "CWE_MCP_EMBEDDING_DIMENSIONS": "1536",
-        "CWE_MCP_REASONING_MODEL": "Mac/chat",
+        "CWE_MCP_CLASSIFICATION_MODEL": "Mac/chat",
         "OPENAI_PROJECT_ID": "private-project",
     }.items():
         monkeypatch.setenv(name, value)
@@ -176,7 +176,7 @@ def test_cache_tracks_embedding_profile_only(
     assert not cache.exists()
     assert runner.invoke(app, [*command, "--live"]).exit_code == 0
     monkeypatch.setenv("CWE_MCP_EMBEDDING_REVISION", "obsolete")
-    monkeypatch.setenv("CWE_MCP_REASONING_MODEL", "Mac/different")
+    monkeypatch.setenv("CWE_MCP_CLASSIFICATION_MODEL", "Mac/different")
     assert json.loads(runner.invoke(app, command).stdout)["reused"]
     for key, value in [
         ("MODEL", "Mac/other"),
@@ -329,12 +329,26 @@ def test_failure_is_private_and_not_an_abstention(
     assert "private" not in (str(error.value) + caplog.text).lower()
 
 
+def test_legacy_reasoning_settings_are_ignored(
+    collection: Collection, provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CWE_MCP_CLASSIFICATION_MODEL")
+    monkeypatch.setenv("CWE_MCP_REASONING_MODEL", "old-model")
+    with pytest.raises(ClassificationError, match="configuration_error"):
+        Classifier(collection)
+
+    monkeypatch.setenv("CWE_MCP_CLASSIFICATION_MODEL", "new-model")
+    monkeypatch.setenv("CWE_MCP_REASONING_MAX_INPUT_TOKENS", "100")
+    assert isinstance(asyncio.run(Classifier(collection).classify(REPORT)), Answer)
+    assert json.loads(provider.calls[-1].content)["model"] == "new-model"
+
+
 def test_limits_block_transmission(
     collection: Collection,
     provider: Provider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("CWE_MCP_REASONING_MAX_INPUT_TOKENS", "100")
+    monkeypatch.setenv("CWE_MCP_CLASSIFICATION_MAX_INPUT_TOKENS", "100")
     with pytest.raises(ClassificationError, match="limit_reached"):
         asyncio.run(Classifier(collection).classify(REPORT))
     assert len(provider.calls) == 1
@@ -343,8 +357,8 @@ def test_limits_block_transmission(
 def test_retry_ignores_obsolete_spending_limit(
     collection: Collection, provider: Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("CWE_MCP_REASONING_RETRIES", "1")
-    monkeypatch.setenv("CWE_MCP_REASONING_MAX_REQUESTS", "2")
+    monkeypatch.setenv("CWE_MCP_CLASSIFICATION_RETRIES", "1")
+    monkeypatch.setenv("CWE_MCP_CLASSIFICATION_MAX_REQUESTS", "2")
     monkeypatch.setenv("CWE_MCP_REASONING_MAX_USD", "0.000001")
     provider.statuses = [200, 503]
     result = asyncio.run(Classifier(collection).classify(REPORT))
@@ -355,7 +369,7 @@ def test_retry_ignores_obsolete_spending_limit(
 def test_concurrency_deadline_and_cancellation(
     collection: Collection, provider: Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("CWE_MCP_REASONING_MAX_SECONDS", "1")
+    monkeypatch.setenv("CWE_MCP_CLASSIFICATION_MAX_SECONDS", "1")
     engine = Classifier(collection)
 
     async def exercise() -> None:
@@ -379,7 +393,7 @@ def test_concurrency_deadline_and_cancellation(
 def test_anonymous_admission(
     collection: Collection, provider: Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("CWE_MCP_REASONING_CONCURRENCY", "2")
+    monkeypatch.setenv("CWE_MCP_CLASSIFICATION_CONCURRENCY", "2")
     monkeypatch.setenv("CWE_MCP_WEB_MAX_PER_10_MINUTES", "2")
     monkeypatch.setenv("CWE_MCP_WEB_MAX_PER_DAY", "3")
     now = 0.0

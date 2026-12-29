@@ -107,8 +107,9 @@ names: operators with log access can see them, including gateway prefixes.
 pair**, even if the index was prebuilt. The README examples enable it.
 The app and repository Compose files default to `false`. To enable it in an
 existing deployment, pass the variable to the container and recreate it.
-No index rebuild is required for a reasoning-model change, but the new pair
-needs checking. Provider charges and cold model load times apply. A successful
+Changing the classification model leaves the index intact. With checks enabled,
+`serve` tests the new pair unless it has already passed.
+Provider charges and cold model load times apply. A successful
 check is persisted in the cache: unchanged warm restarts work offline and do
 not test current provider availability.
 
@@ -121,15 +122,15 @@ before calls. See [manual recovery](#recover-a-failed-build).
 
 `serve` checks a fixed embedding query against the configured dimensions.
 On oMLX it compares a public reference row with the cached index or the first
-batch of a new build. The reasoning check sends a synthetic report with no
+batch of a new build. The classification check sends a synthetic report with no
 candidates to the Responses API and validates the structured reply.
 The checks test compatibility, not classification
 accuracy. They use the normal request and time limits, without retries,
-and share `CWE_MCP_REASONING_MAX_SECONDS` (default 60 seconds).
+and share `CWE_MCP_CLASSIFICATION_MAX_SECONDS` (default 60 seconds).
 
 ```text
 INFO Embedding check: OK (183 ms)
-ERROR Reasoning check: HTTP 404 (92 ms)
+ERROR Classification check: HTTP 404 (92 ms)
 ERROR Startup failed: model checks did not pass
 ```
 
@@ -153,7 +154,7 @@ volume with untrusted writers or a simulated provider.
 The image sets `CWE_MCP_INDEX_CACHE_DIR=/index`. Each catalog digest, index
 format, preprocessing and library version, provider, embedding model
 and dimension combination gets its own directory. A changed profile can cost
-another build. Switching back reuses the old index. Changing only the reasoning
+another build. Switching back reuses the old index. Changing only the classification
 model or rotating credentials does not trigger a build. `docker compose down`
 keeps the volume. Docker run and Compose create different
 volume names unless you explicitly select the same one.
@@ -224,7 +225,7 @@ and `/v1/responses`. No OpenAI account, key or price settings are needed. The
 server must support float text embeddings and strict JSON schema output. Use a
 trusted endpoint: it receives reports and catalog text. Check its logging and
 retention settings. CWE-MCP sends `store: false`, disables thinking and uses
-temperature zero for local reasoning. It checks results locally and never
+temperature zero for local classification. It checks results locally and never
 retries against a different provider or model.
 
 Supply `OMLX_BASE_URL`, `OMLX_API_KEY` (raw key) and a separate
@@ -240,7 +241,7 @@ the unprefixed served IDs. Here is an example:
 
 ```sh
 export CWE_MCP_PROVIDER=omlx
-export CWE_MCP_REASONING_MODEL=MacStudio/Qwen3.8-27B-oQ4e-mtp
+export CWE_MCP_CLASSIFICATION_MODEL=MacStudio/Qwen3.8-27B-oQ4e-mtp
 export CWE_MCP_EMBEDDING_MODEL=MacStudio/Qwen3-Embedding-0.6B-8bit
 ```
 
@@ -319,7 +320,7 @@ and recreate the container to disable the page. Nothing changes for stdio,
 processing by the named provider. Leave out confidential details. Unless it can
 [reuse a result](#classification-result-cache), the server sends normalized
 report text for embedding when needed, then the report and selected
-CWE evidence for reasoning. The page accepts a description up to 4,096 UTF-8
+CWE evidence for classification. The page accepts a description up to 4,096 UTF-8
 bytes in a form body up to 16 KiB. It keeps the report on screen for editing,
 without browser storage, history entries or automatic resubmission.
 Review the primary match, alternatives and independent weaknesses against the
@@ -337,7 +338,7 @@ All visitors share both rolling limits (each 1–100,000). The server keeps
 timestamps in memory without tracking IP addresses. An admitted attempt counts
 even if it fails or the browser disconnects. An exhausted quota returns HTTP
 429 with `Retry-After` in seconds. The server rejects excess concurrent work
-without queuing. The web limit (1–16) also respects `CWE_MCP_REASONING_CONCURRENCY`,
+without queuing. The web limit (1–16) also respects `CWE_MCP_CLASSIFICATION_CONCURRENCY`,
 shared with paid MCP requests. One anonymous visitor can consume the quota or
 temporarily occupy the last paid slot. Local lookups remain available.
 
@@ -359,10 +360,10 @@ provider response or credentials.
 | Category | What to check |
 | --- | --- |
 | `retrieval_failure` | Embedding service and hybrid search |
-| `provider_failure` | Reasoning service and access to the selected model |
+| `provider_failure` | Classification service and access to the selected model |
 | `invalid_output` | Whether the model returned a valid, supported mapping |
 | `limit_reached` | Request, time and token limits |
-| `configuration_error` | Embedding and reasoning settings |
+| `configuration_error` | Embedding and classification settings |
 | `unknown` | The classifier returned an unrecognized error code |
 
 These categories narrow down the failure. A missing line alone does not prove
@@ -381,7 +382,7 @@ EOF
 Keyword queries stay local. Semantic and hybrid
 search can send queries to the selected provider. MCP [classification](#classify-a-report) requires
 `live: true` and can send report text, context and catalog evidence for embedding
-and reasoning. Only submit authorized data. OpenAI defaults to
+and classification. Only submit authorized data. OpenAI defaults to
 `text-embedding-3-small` (1,536 dimensions) and `gpt-5.4-mini`.
 The image allows one attempt per query stage and one concurrent classification
 by default.
@@ -413,7 +414,7 @@ See [builds, updates, rollback and data refresh](distribution/README.md).
 For a [source installation](DEVELOPING.md#install-from-source) in OpenAI mode, both transports
 require the catalog, a writable [index cache](#catalog-index-cache) on a miss,
 `OPENAI_API_KEY`, [embedding settings](DEVELOPING.md#preview-a-hybrid-index) and
-[reasoning settings](#classify-a-report). Startup verifies an existing index
+[classification settings](#classify-a-report). Startup verifies an existing index
 offline unless the selected pair still needs enabled [model checks](#startup-diagnostics).
 The offline catalog CLI needs no API key.
 
@@ -452,7 +453,7 @@ and up to four ranked alternatives or coexisting weaknesses. `abstained` and
 return no recommendation. Treat generated and catalog text as untrusted data.
 
 `CWE_MCP_TOOL_CONCURRENCY` limits simultaneous tool calls (default 8, maximum
-128). Calls requiring inference also share `CWE_MCP_REASONING_CONCURRENCY`
+128). Calls requiring inference also share `CWE_MCP_CLASSIFICATION_CONCURRENCY`
 (default 1, maximum 16). Excess calls return `busy` without queuing. These
 limits apply per process; there is no application spending cap.
 Client cancellation can interrupt pending work. A retry may incur new charges
@@ -487,10 +488,10 @@ listener indicates the service is not ready.
 
 **`classify --live` sends data to the selected provider.** For [oMLX](#run-with-omlx), use the local settings above. For paid OpenAI calls, supply a verified
 hybrid index, `OPENAI_API_KEY` and the [embedding settings](DEVELOPING.md#preview-a-hybrid-index).
-Set the reasoning model and technical limits separately:
+Set the classification model and technical limits separately:
 
 ```sh
-export CWE_MCP_REASONING_MODEL=gpt-5.4-mini
+export CWE_MCP_CLASSIFICATION_MODEL=gpt-5.4-mini
 uv run cwe-mcp classify --live <<'EOF'
 {"description":"The audit log records plaintext passwords.","context":"The login handler logs every submitted field."}
 EOF
@@ -515,7 +516,8 @@ On success stdout contains JSON with `catalog_version` and `outcome`:
   or independent `coexisting` weaknesses. Each has a numeric `id`, catalog `name`
   and `url`, `role`, explanation and, where required, a review justification.
 - `abstained`: `missing_evidence` explains what facts are needed.
-- `no_candidates`: retrieval found no permitted candidates. No reasoning call ran.
+- `no_candidates`: retrieval found no permitted candidates, so the classifier
+  skipped the model call.
 
 Any invalid recommendation rejects the entire answer. Eligibility and membership
 checks cannot verify the truth of an explanation. Treat output as untrusted text.
@@ -523,8 +525,8 @@ Invalid input, missing consent, artifact problems, `configuration_error`,
 `retrieval_failure`, `provider_failure`, `invalid_output`, `limit_reached` or `busy`
 produce a nonzero exit and a diagnostic on stderr instead of a classification.
 
-Optional `CWE_MCP_REASONING_` settings: `MAX_REQUESTS` (1), `RETRIES` for transient
-errors (0, maximum 2), `TIMEOUT_SECONDS` per reasoning attempt (30), `MAX_SECONDS`
+Optional `CWE_MCP_CLASSIFICATION_` settings: `MAX_REQUESTS` (1), `RETRIES` for transient
+errors (0, maximum 2), `TIMEOUT_SECONDS` per classification attempt (30), `MAX_SECONDS`
 across both stages (60), `CONCURRENCY` per shared classifier (1, maximum 16),
 `MAX_INPUT_TOKENS` (32,768) and `MAX_OUTPUT_TOKENS` (2,048). Raise the
 request limit if enabling retries. The serialized request plus 256

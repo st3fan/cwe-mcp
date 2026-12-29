@@ -145,7 +145,8 @@ retries to zero. For prebuilt read-only caches, disable model probes unless
 the selected pair has already passed checks in that cache.
 
 Query embedding limits use the `CWE_MCP_EMBEDDING_` prefix, independently of
-reasoning. In OpenAI mode `MODEL` and `DIMENSIONS` accept only `text-embedding-3-small`
+[classification settings](ABOUT.md#classify-a-report). In OpenAI mode `MODEL`
+and `DIMENSIONS` accept only `text-embedding-3-small`
 and 1536. Changing either requires explicit support and a new index. Each batch
 contains up to 32 rows (128 KiB total). `CONCURRENCY` defaults to 1 (maximum 4), `MAX_REQUESTS`
 to 50, `RETRIES` to 0 (maximum 2), `TIMEOUT_SECONDS` to 30 per attempt and

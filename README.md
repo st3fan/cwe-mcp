@@ -80,7 +80,7 @@ services:
       - CWE_MCP_PROVIDER=omlx
       - OMLX_BASE_URL
       - OMLX_API_KEY
-      - CWE_MCP_REASONING_MODEL=Qwen3.8-27B-oQ4e-mtp
+      - CWE_MCP_CLASSIFICATION_MODEL=Qwen3.8-27B-oQ4e-mtp
       - CWE_MCP_EMBEDDING_MODEL=Qwen3-Embedding-0.6B-8bit
       - CWE_MCP_CHECK_MODELS_ON_STARTUP=true
     volumes:

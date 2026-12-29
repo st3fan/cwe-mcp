@@ -38,7 +38,7 @@ _LOCAL_PROSE = "Put each CWE number only in the id field. In explanation, descri
 
 class Settings(Provider):
     model_config = SettingsConfigDict(
-        env_prefix="CWE_MCP_REASONING_", hide_input_in_errors=True
+        env_prefix="CWE_MCP_CLASSIFICATION_", hide_input_in_errors=True
     )
 
     model: str = Field(max_length=256)
@@ -54,9 +54,9 @@ class Settings(Provider):
     def check_model(self) -> Self:
         if self.provider == "omlx":
             if not re.fullmatch(LOCAL_MODEL, self.model):
-                raise ValueError("Specify a local reasoning model")
+                raise ValueError("Specify a local classification model")
         elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", self.model):
-            raise ValueError("Specify an OpenAI reasoning model")
+            raise ValueError("Specify an OpenAI classification model")
         return self
 
 

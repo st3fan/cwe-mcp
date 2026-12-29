@@ -75,6 +75,12 @@ Compose files, volume names and model versions. Runtime pricing dates, prices
 and USD ceilings are removed for both providers; old settings no longer cap
 use. Set monetary limits at the provider where available.
 
+**Rename `CWE_MCP_REASONING_*` to `CWE_MCP_CLASSIFICATION_*`** in both your
+environment and Compose files before upgrading. The server ignores the old
+names, so custom limits revert to defaults. Without `CWE_MCP_CLASSIFICATION_MODEL`,
+the OpenAI image uses `gpt-5.4-mini`. oMLX and source installations require
+an explicit classification model to start the server.
+
 `CWE_MCP_INDEX_ON_STARTUP` is removed, with no replacement switch. Even an old
 `false` value does not prevent automatic builds: a cache miss sends public
 catalog text to the provider and can incur charges. Enabled model checks now
