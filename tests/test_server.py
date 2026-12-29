@@ -35,7 +35,7 @@ def environment(tmp_path: Path) -> dict[str, str]:
         "CWE_MCP_CATALOG_DIR": str(tmp_path),
         "CWE_MCP_INDEX_DIR": str(tmp_path / "hybrid"),
         "OPENAI_API_KEY": "private-fake-key",
-        "CWE_MCP_REASONING_MODEL": "gpt-5.4",
+        "CWE_MCP_CLASSIFICATION_MODEL": "gpt-5.4",
     }
 
 
@@ -260,8 +260,8 @@ def test_startup_model_checks(
     environment.update(
         CWE_MCP_CHECK_MODELS_ON_STARTUP="true",
         CWE_MCP_EMBEDDING_RETRIES="2",
-        CWE_MCP_REASONING_RETRIES="2",
-        CWE_MCP_REASONING_TIMEOUT_SECONDS="1" if reasoning == "timeout" else "30",
+        CWE_MCP_CLASSIFICATION_RETRIES="2",
+        CWE_MCP_CLASSIFICATION_TIMEOUT_SECONDS="1" if reasoning == "timeout" else "30",
         TEST_EMBEDDING=embedding,
         TEST_REASONING=reasoning,
     )
@@ -278,7 +278,10 @@ def test_startup_model_checks(
     assert not result.stdout and "private" not in logs and "Traceback" not in logs
     assert logs.startswith("INFO Starting cwe-mcp") and "reused" in logs
     assert "Transport: stdio" in logs and "gpt-5.4" in logs
-    assert f"Embedding check: {first}" in logs and f"Reasoning check: {second}" in logs
+    assert (
+        f"Embedding check: {first}" in logs
+        and f"Classification check: {second}" in logs
+    )
     assert (tmp_path / "calls").read_text().splitlines() == ["embedding", "reasoning"]
     assert (result.returncode == 0) == (not embedding and not reasoning)
     assert ("Startup checks completed" in logs) == (result.returncode == 0)
@@ -316,7 +319,7 @@ def test_startup_does_not_repeat_calls(
 
     probes = ["embedding", "reasoning"]
     if failure == "probe":
-        assert "Reasoning check: HTTP 404" in start(TEST_REASONING="404")
+        assert "Classification check: HTTP 404" in start(TEST_REASONING="404")
         assert calls.read_text().splitlines() == probes
     else:
         logs = start(TEST_BUILD="503" if failure else "")
@@ -331,7 +334,7 @@ def test_startup_does_not_repeat_calls(
             assert "HTTP 503 during embedding batch 1/1" in logs
         return
     assert "reused" in logs
-    assert "reused" in start(CWE_MCP_REASONING_MODEL="gpt-5.4-mini")
+    assert "reused" in start(CWE_MCP_CLASSIFICATION_MODEL="gpt-5.4-mini")
     assert calls.read_text().splitlines() == probes
     assert "reused" in start()
     assert not calls.exists()
@@ -340,7 +343,7 @@ def test_startup_does_not_repeat_calls(
 def test_startup_redacts_credential_in_model_id(
     tmp_path: Path, environment: dict[str, str]
 ) -> None:
-    environment["CWE_MCP_REASONING_MODEL"] = environment["OPENAI_API_KEY"]
+    environment["CWE_MCP_CLASSIFICATION_MODEL"] = environment["OPENAI_API_KEY"]
     result = subprocess.run(
         [sys.executable, SIMULATOR, "serve"],
         env=environment,
@@ -351,7 +354,7 @@ def test_startup_redacts_credential_in_model_id(
         timeout=20,
     )
     assert not result.stdout and "private" not in result.stderr
-    assert "Reasoning model: [redacted]" in result.stderr
+    assert "Classification model: [redacted]" in result.stderr
     assert "Model checks skipped" in result.stderr and not (tmp_path / "calls").exists()
 
 

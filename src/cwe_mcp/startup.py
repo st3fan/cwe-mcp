@@ -59,7 +59,7 @@ def log_settings(
         if name.upper() in {"CWE_MCP_BEARER_TOKEN", "OPENAI_API_KEY", "OMLX_API_KEY"}
         and value.strip()
     ]
-    for role, settings in (("Embedding", embedding), ("Reasoning", reason)):
+    for role, settings in (("Embedding", embedding), ("Classification", reason)):
         model = settings.model
         if any(secret in model for secret in secrets):
             model = "[redacted]"
@@ -192,7 +192,7 @@ async def check_models(
     deadline = loop.time() + reason.max_seconds
     passed = True
     reference = None
-    for role in ("Embedding", "Reasoning"):
+    for role in ("Embedding", "Classification"):
         start = loop.time()
         if start >= deadline:
             typer.echo(

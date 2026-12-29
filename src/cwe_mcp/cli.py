@@ -220,7 +220,9 @@ def serve() -> None:
         typer.echo("Cannot verify the local CWE catalog.", err=True)
         raise typer.Exit(1) from None
     except ClassificationError as exc:
-        typer.echo(f"{exc.code}: check embedding and reasoning settings.", err=True)
+        typer.echo(
+            f"{exc.code}: check embedding and classification settings.", err=True
+        )
         raise typer.Exit(1) from None
     except SearchError as exc:
         typer.echo(f"ERROR {exc}", err=True)
@@ -340,7 +342,7 @@ def classify(
         bool,
         typer.Option(
             "--live",
-            help="Send the report to the selected provider for embedding and reasoning (OpenAI by default, charges apply; oMLX when configured).",
+            help="Send the report to the selected provider for embedding and classification (OpenAI by default, charges apply; oMLX when configured).",
         ),
     ] = False,
     version: str = RELEASE.version,
@@ -414,7 +416,7 @@ def retrieval(
         ),
     ] = False,
 ) -> None:
-    """Preview a development-only retrieval comparison. No reasoning calls."""
+    """Preview a development-only retrieval comparison. No classification calls."""
     from .index import SearchError
     from .retrieval_eval import evaluate
 
